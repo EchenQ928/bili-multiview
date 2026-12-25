@@ -1,0 +1,4 @@
+# CPython 3.13 (64-bit), CPU only. All packages have prebuilt wheels.
+av==19.1.0
+numpy==2.5.5
+opencv-python-headless==5.1.0.95

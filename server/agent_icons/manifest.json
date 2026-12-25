@@ -1,0 +1,332 @@
+[
+  {
+    "uuid": "e370fa57-4757-3604-3648-499e1f642d3f",
+    "name": "盖可",
+    "file": "e370fa57-4757-3604-3648-499e1f642d3f.png",
+    "abilities": {
+      "Q": "e370fa57-4757-3604-3648-499e1f642d3f_Q.png",
+      "E": "e370fa57-4757-3604-3648-499e1f642d3f_E.png",
+      "C": "e370fa57-4757-3604-3648-499e1f642d3f_C.png",
+      "X": "e370fa57-4757-3604-3648-499e1f642d3f_X.png"
+    }
+  },
+  {
+    "uuid": "dade69b4-4f5a-8528-247b-219e5a1facd6",
+    "name": "黑梦",
+    "file": "dade69b4-4f5a-8528-247b-219e5a1facd6.png",
+    "abilities": {
+      "Q": "dade69b4-4f5a-8528-247b-219e5a1facd6_Q.png",
+      "E": "dade69b4-4f5a-8528-247b-219e5a1facd6_E.png",
+      "C": "dade69b4-4f5a-8528-247b-219e5a1facd6_C.png",
+      "X": "dade69b4-4f5a-8528-247b-219e5a1facd6_X.png"
+    }
+  },
+  {
+    "uuid": "5f8d3a7f-467b-97f3-062c-13acf203c006",
+    "name": "铁臂",
+    "file": "5f8d3a7f-467b-97f3-062c-13acf203c006.png",
+    "abilities": {
+      "Q": "5f8d3a7f-467b-97f3-062c-13acf203c006_Q.png",
+      "E": "5f8d3a7f-467b-97f3-062c-13acf203c006_E.png",
+      "C": "5f8d3a7f-467b-97f3-062c-13acf203c006_C.png",
+      "X": "5f8d3a7f-467b-97f3-062c-13acf203c006_X.png"
+    }
+  },
+  {
+    "uuid": "cc8b64c8-4b25-4ff9-6e7f-37b4da43d235",
+    "name": "钢锁",
+    "file": "cc8b64c8-4b25-4ff9-6e7f-37b4da43d235.png",
+    "abilities": {
+      "Q": "cc8b64c8-4b25-4ff9-6e7f-37b4da43d235_Q.png",
+      "C": "cc8b64c8-4b25-4ff9-6e7f-37b4da43d235_C.png",
+      "E": "cc8b64c8-4b25-4ff9-6e7f-37b4da43d235_E.png",
+      "X": "cc8b64c8-4b25-4ff9-6e7f-37b4da43d235_X.png"
+    }
+  },
+  {
+    "uuid": "b444168c-4e35-8076-db47-ef9bf368f384",
+    "name": "钛狐",
+    "file": "b444168c-4e35-8076-db47-ef9bf368f384.png",
+    "abilities": {
+      "E": "b444168c-4e35-8076-db47-ef9bf368f384_E.png",
+      "Q": "b444168c-4e35-8076-db47-ef9bf368f384_Q.png",
+      "X": "b444168c-4e35-8076-db47-ef9bf368f384_X.png",
+      "C": "b444168c-4e35-8076-db47-ef9bf368f384_C.png"
+    }
+  },
+  {
+    "uuid": "f94c3b30-42be-e959-889c-5aa313dba261",
+    "name": "雷兹",
+    "file": "f94c3b30-42be-e959-889c-5aa313dba261.png",
+    "abilities": {
+      "Q": "f94c3b30-42be-e959-889c-5aa313dba261_Q.png",
+      "E": "f94c3b30-42be-e959-889c-5aa313dba261_E.png",
+      "C": "f94c3b30-42be-e959-889c-5aa313dba261_C.png",
+      "X": "f94c3b30-42be-e959-889c-5aa313dba261_X.png"
+    }
+  },
+  {
+    "uuid": "22697a3d-45bf-8dd7-4fec-84a9e28c69d7",
+    "name": "尚勃勒",
+    "file": "22697a3d-45bf-8dd7-4fec-84a9e28c69d7.png",
+    "abilities": {
+      "E": "22697a3d-45bf-8dd7-4fec-84a9e28c69d7_E.png",
+      "C": "22697a3d-45bf-8dd7-4fec-84a9e28c69d7_C.png",
+      "Q": "22697a3d-45bf-8dd7-4fec-84a9e28c69d7_Q.png",
+      "X": "22697a3d-45bf-8dd7-4fec-84a9e28c69d7_X.png"
+    }
+  },
+  {
+    "uuid": "601dbbe7-43ce-be57-2a40-4abd24953621",
+    "name": "K/O",
+    "file": "601dbbe7-43ce-be57-2a40-4abd24953621.png",
+    "abilities": {
+      "C": "601dbbe7-43ce-be57-2a40-4abd24953621_C.png",
+      "Q": "601dbbe7-43ce-be57-2a40-4abd24953621_Q.png",
+      "E": "601dbbe7-43ce-be57-2a40-4abd24953621_E.png",
+      "X": "601dbbe7-43ce-be57-2a40-4abd24953621_X.png"
+    }
+  },
+  {
+    "uuid": "6f2a04ca-43e0-be17-7f36-b3908627744d",
+    "name": "斯凯",
+    "file": "6f2a04ca-43e0-be17-7f36-b3908627744d.png",
+    "abilities": {
+      "Q": "6f2a04ca-43e0-be17-7f36-b3908627744d_Q.png",
+      "E": "6f2a04ca-43e0-be17-7f36-b3908627744d_E.png",
+      "C": "6f2a04ca-43e0-be17-7f36-b3908627744d_C.png",
+      "X": "6f2a04ca-43e0-be17-7f36-b3908627744d_X.png"
+    }
+  },
+  {
+    "uuid": "117ed9e3-49f3-6512-3ccf-0cada7e3823b",
+    "name": "零",
+    "file": "117ed9e3-49f3-6512-3ccf-0cada7e3823b.png",
+    "abilities": {
+      "Q": "117ed9e3-49f3-6512-3ccf-0cada7e3823b_Q.png",
+      "E": "117ed9e3-49f3-6512-3ccf-0cada7e3823b_E.png",
+      "C": "117ed9e3-49f3-6512-3ccf-0cada7e3823b_C.png",
+      "X": "117ed9e3-49f3-6512-3ccf-0cada7e3823b_X.png"
+    }
+  },
+  {
+    "uuid": "320b2a48-4d9b-a075-30f1-1f93a9b638fa",
+    "name": "猎枭",
+    "file": "320b2a48-4d9b-a075-30f1-1f93a9b638fa.png",
+    "abilities": {
+      "Q": "320b2a48-4d9b-a075-30f1-1f93a9b638fa_Q.png",
+      "E": "320b2a48-4d9b-a075-30f1-1f93a9b638fa_E.png",
+      "C": "320b2a48-4d9b-a075-30f1-1f93a9b638fa_C.png",
+      "X": "320b2a48-4d9b-a075-30f1-1f93a9b638fa_X.png"
+    }
+  },
+  {
+    "uuid": "7c8a4701-4de6-9355-b254-e09bc2a34b72",
+    "name": "迷核",
+    "file": "7c8a4701-4de6-9355-b254-e09bc2a34b72.png",
+    "abilities": {
+      "C": "7c8a4701-4de6-9355-b254-e09bc2a34b72_C.png",
+      "E": "7c8a4701-4de6-9355-b254-e09bc2a34b72_E.png",
+      "Q": "7c8a4701-4de6-9355-b254-e09bc2a34b72_Q.png",
+      "X": "7c8a4701-4de6-9355-b254-e09bc2a34b72_X.png"
+    }
+  },
+  {
+    "uuid": "1e58de9c-4950-5125-93e9-a0aee9f98746",
+    "name": "奇乐",
+    "file": "1e58de9c-4950-5125-93e9-a0aee9f98746.png",
+    "abilities": {
+      "C": "1e58de9c-4950-5125-93e9-a0aee9f98746_C.png",
+      "Q": "1e58de9c-4950-5125-93e9-a0aee9f98746_Q.png",
+      "E": "1e58de9c-4950-5125-93e9-a0aee9f98746_E.png",
+      "X": "1e58de9c-4950-5125-93e9-a0aee9f98746_X.png"
+    }
+  },
+  {
+    "uuid": "95b78ed7-4637-86d9-7e41-71ba8c293152",
+    "name": "海神",
+    "file": "95b78ed7-4637-86d9-7e41-71ba8c293152.png",
+    "abilities": {
+      "Q": "95b78ed7-4637-86d9-7e41-71ba8c293152_Q.png",
+      "C": "95b78ed7-4637-86d9-7e41-71ba8c293152_C.png",
+      "E": "95b78ed7-4637-86d9-7e41-71ba8c293152_E.png",
+      "X": "95b78ed7-4637-86d9-7e41-71ba8c293152_X.png"
+    }
+  },
+  {
+    "uuid": "efba5359-4016-a1e5-7626-b1ae76895940",
+    "name": "维斯",
+    "file": "efba5359-4016-a1e5-7626-b1ae76895940.png",
+    "abilities": {
+      "Q": "efba5359-4016-a1e5-7626-b1ae76895940_Q.png",
+      "E": "efba5359-4016-a1e5-7626-b1ae76895940_E.png",
+      "C": "efba5359-4016-a1e5-7626-b1ae76895940_C.png",
+      "X": "efba5359-4016-a1e5-7626-b1ae76895940_X.png"
+    }
+  },
+  {
+    "uuid": "707eab51-4836-f488-046a-cda6bf494859",
+    "name": "蝰蛇",
+    "file": "707eab51-4836-f488-046a-cda6bf494859.png",
+    "abilities": {
+      "Q": "707eab51-4836-f488-046a-cda6bf494859_Q.png",
+      "E": "707eab51-4836-f488-046a-cda6bf494859_E.png",
+      "C": "707eab51-4836-f488-046a-cda6bf494859_C.png",
+      "X": "707eab51-4836-f488-046a-cda6bf494859_X.png"
+    }
+  },
+  {
+    "uuid": "ddd5a15c-4fbe-42fa-3789-11a55ca5ee04",
+    "name": "遐思",
+    "file": "ddd5a15c-4fbe-42fa-3789-11a55ca5ee04.png",
+    "abilities": {
+      "Q": "ddd5a15c-4fbe-42fa-3789-11a55ca5ee04_Q.png",
+      "E": "ddd5a15c-4fbe-42fa-3789-11a55ca5ee04_E.png",
+      "C": "ddd5a15c-4fbe-42fa-3789-11a55ca5ee04_C.png",
+      "X": "ddd5a15c-4fbe-42fa-3789-11a55ca5ee04_X.png"
+    }
+  },
+  {
+    "uuid": "eb93336a-449b-9c1b-0a54-a891f7921d69",
+    "name": "不死鸟",
+    "file": "eb93336a-449b-9c1b-0a54-a891f7921d69.png",
+    "abilities": {
+      "C": "eb93336a-449b-9c1b-0a54-a891f7921d69_C.png",
+      "Q": "eb93336a-449b-9c1b-0a54-a891f7921d69_Q.png",
+      "E": "eb93336a-449b-9c1b-0a54-a891f7921d69_E.png",
+      "X": "eb93336a-449b-9c1b-0a54-a891f7921d69_X.png"
+    }
+  },
+  {
+    "uuid": "92eeef5d-43b5-1d4a-8d03-b3927a09034b",
+    "name": "禁灭",
+    "file": "92eeef5d-43b5-1d4a-8d03-b3927a09034b.png",
+    "abilities": {
+      "E": "92eeef5d-43b5-1d4a-8d03-b3927a09034b_E.png",
+      "C": "92eeef5d-43b5-1d4a-8d03-b3927a09034b_C.png",
+      "X": "92eeef5d-43b5-1d4a-8d03-b3927a09034b_X.png",
+      "Q": "92eeef5d-43b5-1d4a-8d03-b3927a09034b_Q.png"
+    }
+  },
+  {
+    "uuid": "41fb69c1-4189-7b37-f117-bcaf1e96f1bf",
+    "name": "星礈",
+    "file": "41fb69c1-4189-7b37-f117-bcaf1e96f1bf.png",
+    "abilities": {
+      "Q": "41fb69c1-4189-7b37-f117-bcaf1e96f1bf_Q.png",
+      "E": "41fb69c1-4189-7b37-f117-bcaf1e96f1bf_E.png",
+      "C": "41fb69c1-4189-7b37-f117-bcaf1e96f1bf_C.png",
+      "X": "41fb69c1-4189-7b37-f117-bcaf1e96f1bf_X.png"
+    }
+  },
+  {
+    "uuid": "9f0d8ba9-4140-b941-57d3-a7ad57c6b417",
+    "name": "炼狱",
+    "file": "9f0d8ba9-4140-b941-57d3-a7ad57c6b417.png",
+    "abilities": {
+      "C": "9f0d8ba9-4140-b941-57d3-a7ad57c6b417_C.png",
+      "Q": "9f0d8ba9-4140-b941-57d3-a7ad57c6b417_Q.png",
+      "E": "9f0d8ba9-4140-b941-57d3-a7ad57c6b417_E.png",
+      "X": "9f0d8ba9-4140-b941-57d3-a7ad57c6b417_X.png"
+    }
+  },
+  {
+    "uuid": "0e38b510-41a8-5780-5e8f-568b2a4f2d6c",
+    "name": "壹决",
+    "file": "0e38b510-41a8-5780-5e8f-568b2a4f2d6c.png",
+    "abilities": {
+      "Q": "0e38b510-41a8-5780-5e8f-568b2a4f2d6c_Q.png",
+      "X": "0e38b510-41a8-5780-5e8f-568b2a4f2d6c_X.png",
+      "E": "0e38b510-41a8-5780-5e8f-568b2a4f2d6c_E.png",
+      "C": "0e38b510-41a8-5780-5e8f-568b2a4f2d6c_C.png"
+    }
+  },
+  {
+    "uuid": "1dbf2edd-4729-0984-3115-daa5eed44993",
+    "name": "暮蝶",
+    "file": "1dbf2edd-4729-0984-3115-daa5eed44993.png",
+    "abilities": {
+      "C": "1dbf2edd-4729-0984-3115-daa5eed44993_C.png",
+      "E": "1dbf2edd-4729-0984-3115-daa5eed44993_E.png",
+      "X": "1dbf2edd-4729-0984-3115-daa5eed44993_X.png",
+      "Q": "1dbf2edd-4729-0984-3115-daa5eed44993_Q.png"
+    }
+  },
+  {
+    "uuid": "bb2a4828-46eb-8cd1-e765-15848195d751",
+    "name": "霓虹",
+    "file": "bb2a4828-46eb-8cd1-e765-15848195d751.png",
+    "abilities": {
+      "E": "bb2a4828-46eb-8cd1-e765-15848195d751_E.png",
+      "Q": "bb2a4828-46eb-8cd1-e765-15848195d751_Q.png",
+      "C": "bb2a4828-46eb-8cd1-e765-15848195d751_C.png",
+      "X": "bb2a4828-46eb-8cd1-e765-15848195d751_X.png"
+    }
+  },
+  {
+    "uuid": "7f94d92c-4234-0a36-9646-3a87eb8b5c89",
+    "name": "夜露",
+    "file": "7f94d92c-4234-0a36-9646-3a87eb8b5c89.png",
+    "abilities": {
+      "C": "7f94d92c-4234-0a36-9646-3a87eb8b5c89_C.png",
+      "Q": "7f94d92c-4234-0a36-9646-3a87eb8b5c89_Q.png",
+      "E": "7f94d92c-4234-0a36-9646-3a87eb8b5c89_E.png",
+      "X": "7f94d92c-4234-0a36-9646-3a87eb8b5c89_X.png"
+    }
+  },
+  {
+    "uuid": "df1cb487-4902-002e-5c17-d28e83e78588",
+    "name": "幻棱",
+    "file": "df1cb487-4902-002e-5c17-d28e83e78588.png",
+    "abilities": {
+      "E": "df1cb487-4902-002e-5c17-d28e83e78588_E.png",
+      "C": "df1cb487-4902-002e-5c17-d28e83e78588_C.png",
+      "Q": "df1cb487-4902-002e-5c17-d28e83e78588_Q.png",
+      "X": "df1cb487-4902-002e-5c17-d28e83e78588_X.png"
+    }
+  },
+  {
+    "uuid": "569fdd95-4d10-43ab-ca70-79becc718b46",
+    "name": "贤者",
+    "file": "569fdd95-4d10-43ab-ca70-79becc718b46.png",
+    "abilities": {
+      "Q": "569fdd95-4d10-43ab-ca70-79becc718b46_Q.png",
+      "E": "569fdd95-4d10-43ab-ca70-79becc718b46_E.png",
+      "C": "569fdd95-4d10-43ab-ca70-79becc718b46_C.png",
+      "X": "569fdd95-4d10-43ab-ca70-79becc718b46_X.png"
+    }
+  },
+  {
+    "uuid": "a3bfb853-43b2-7238-a4f1-ad90e9e46bcc",
+    "name": "芮娜",
+    "file": "a3bfb853-43b2-7238-a4f1-ad90e9e46bcc.png",
+    "abilities": {
+      "Q": "a3bfb853-43b2-7238-a4f1-ad90e9e46bcc_Q.png",
+      "E": "a3bfb853-43b2-7238-a4f1-ad90e9e46bcc_E.png",
+      "C": "a3bfb853-43b2-7238-a4f1-ad90e9e46bcc_C.png",
+      "X": "a3bfb853-43b2-7238-a4f1-ad90e9e46bcc_X.png"
+    }
+  },
+  {
+    "uuid": "8e253930-4c05-31dd-1b6c-968525494517",
+    "name": "幽影",
+    "file": "8e253930-4c05-31dd-1b6c-968525494517.png",
+    "abilities": {
+      "Q": "8e253930-4c05-31dd-1b6c-968525494517_Q.png",
+      "E": "8e253930-4c05-31dd-1b6c-968525494517_E.png",
+      "C": "8e253930-4c05-31dd-1b6c-968525494517_C.png",
+      "X": "8e253930-4c05-31dd-1b6c-968525494517_X.png"
+    }
+  },
+  {
+    "uuid": "add6443a-41bd-e414-f6ad-e58d267f4e95",
+    "name": "捷风",
+    "file": "add6443a-41bd-e414-f6ad-e58d267f4e95.png",
+    "abilities": {
+      "Q": "add6443a-41bd-e414-f6ad-e58d267f4e95_Q.png",
+      "E": "add6443a-41bd-e414-f6ad-e58d267f4e95_E.png",
+      "C": "add6443a-41bd-e414-f6ad-e58d267f4e95_C.png",
+      "X": "add6443a-41bd-e414-f6ad-e58d267f4e95_X.png"
+    }
+  }
+]
