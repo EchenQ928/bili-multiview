@@ -7,15 +7,31 @@ export class FlvParser {
   started = false;
   base = null;
   edge = 0;
-  header = Buffer.allocUnsafe(11);
+  header = Buffer.alloc(11);
   filled = 0;
   skip = 0;
   frame = null;
   written = 0;
 
-  // Read the fixed header incrementally, then allocate exactly one owned
-  // buffer per audio/video tag. Fragments only copy their newly received
-  // bytes. Skip metadata and extended file headers without buffering them.
+  #block;
+  #offset = 0;
+
+  // Tags can outlive a socket write by 24 seconds. The global Buffer pool
+  // would keep unrelated data alive for as long as a single tag is cached.
+  // Pack small tags by stream, never reusing bytes already handed to the GOP.
+  #allocate(size) {
+    if (size >= 8 * 1024) return Buffer.allocUnsafeSlow(size);
+    if (!this.#block || this.#offset + size > this.#block.length) {
+      this.#block = Buffer.allocUnsafeSlow(128 * 1024);
+      this.#offset = 0;
+    }
+    const start = this.#offset;
+    this.#offset += size;
+    return this.#block.subarray(start, this.#offset);
+  }
+
+  // Fragments only copy newly received bytes. Skip metadata and extended
+  // file headers without buffering them.
   push(chunk, accept) {
     const bytes = Buffer.isBuffer(chunk)
       ? chunk
@@ -67,7 +83,7 @@ export class FlvParser {
         this.skip = size + 4;
         continue;
       }
-      this.frame = Buffer.allocUnsafe(size + 15);
+      this.frame = this.#allocate(size + 15);
       this.written = this.header.copy(this.frame);
     }
   }

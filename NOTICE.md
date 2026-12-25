@@ -6,7 +6,7 @@
 
 - 启动器按系统选择 [Node.js](https://nodejs.org/dist/v26.15.1/) 和 [Astral 发布的独立 CPython](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215)。Windows 启动脚本使用[系统的 tar 命令](https://learn.microsoft.com/en-us/windows/tar/)。
 - [PyAV](https://pypi.org/project/av/19.1.0/)、[NumPy](https://pypi.org/project/numpy/2.5.5/) 和 [OpenCV headless](https://pypi.org/project/opencv-python-headless/5.1.0.95/) 在首次启动时由本机下载。版本、网址与校验值见 [runtime-lock.json](scripts/runtime-lock.json)。这些运行时及其随附库按各自条款分发。启动包未附带这些二进制文件。
-- 网页和本机服务使用 React、Lucide、mpegts.js、hls.js、Express、ws、qrcode 等。准确版本见 [package-lock.json](https://github.com/EchenQ928/bili-multiview/blob/v1.0.0/package-lock.json)。发布包的 `app/THIRD_PARTY.txt` 收录随附组件的许可证和声明。网页依赖已打包压缩。
+- 网页和本机服务使用 React、Lucide、mpegts.js、hls.js、Express、ws、qrcode 等。准确版本见 [package-lock.json](https://github.com/EchenQ928/bili-multiview/blob/v1.0.1/package-lock.json)。发布包的 `app/THIRD_PARTY.txt` 收录随附组件的许可证和声明。网页依赖已打包压缩。
 
 ## 数据来源
 
