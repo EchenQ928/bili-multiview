@@ -3,6 +3,7 @@
 import cv2
 import numpy as np
 
+from hud_returns import PhoenixReturns
 from hud_weapon import identify as weapon_name
 
 # Normalized luma of the small local-player '我' in the killfeed. Use
@@ -380,8 +381,11 @@ class KillEvidence:
         )
 
 
-def read_feed(frame, agents, allies, enemies):
+def read_feed(frame, agents, allies, enemies, *, returns=None, ts=0):
     """Determine the two agents and the team colours on visible feed rows."""
+    if returns is None:
+        returns = PhoenixReturns()
+    returns.start()
     rows = []
     crop = frame[60:192, 825:1275]
     hue, sat, val = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
@@ -408,6 +412,8 @@ def read_feed(frame, agents, allies, enemies):
         if killer and foreground[strip, 25 + x + 22 : 25 + x + 85].mean() < 0.22:
             killer = None
         if not killer and not victim:
+            continue
+        if victim == "不死鸟" and returns.suppress(frame, i, ally, killer, x, ts):
             continue
         weapon = weapon_name(crop[y - 11 : y + 11, 40:380], ally)
         rows.append({"row": i, "ally": ally, "victim": victim, "killer": killer, "weapon": weapon})

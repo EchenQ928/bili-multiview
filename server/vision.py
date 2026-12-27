@@ -10,6 +10,7 @@ from hud_events import KillEvidence, read_feed
 from hud_identity import AgentIdentity, MapOpening
 from hud_layout import Layout
 from hud_match import Headcount, vitals
+from hud_returns import PhoenixReturns
 from hud_signals import Notices
 from hud_zones import Location
 from radar_allies import Teammates
@@ -44,6 +45,7 @@ class ValorantHudAnalyzer:
         self.last_clock_ts = 0
         self.last_hud_ts = 0
         self.evidence = KillEvidence()
+        self.returns = PhoenixReturns()
         self.notices = Notices()
         self.layout = Layout()
         self.location = Location()
@@ -574,8 +576,15 @@ class ValorantHudAnalyzer:
             self.feed = []
         elif fresh:
             self.feed = read_feed(
-                bgr_1280, self.references.portraits, self.ally_agents, self.enemy_agents
+                bgr_1280,
+                self.references.portraits,
+                self.ally_agents,
+                self.enemy_agents,
+                returns=self.returns,
+                ts=now_ms,
             )
+            if event.get("selfKillByFeed"):
+                event = self.returns.remove(event)
             self.last_feed = now_ms
         if event.get("selfKillByFeed"):
             event = self.evidence.verify(
