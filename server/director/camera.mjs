@@ -219,12 +219,17 @@ export function chooseCamera({
     const observer = watchLastAlly(players, candidates, current, viewerTime, horizon);
     if (observer) return observer === current ? null : { roomId: observer.roomId, reason: '队友观战' };
   }
+  let completingShot = false;
   const evaluateGroup = () => {
     const witnesses = witnessedDuels(
       locked ? players.filter(s => ['clock', 'audio', 'hud'].includes(s.syncSource)) : players,
       viewerTime,
       horizon,
+      currentId,
     );
+    const remaining = witnesses.get(currentId);
+    // Only a new camera needs time to establish the shot.
+    completingShot = remaining != null && remaining < SETUP_MS;
     const entries = candidates
       .map(s => {
         const f = atTime(s, viewerTime);
@@ -279,6 +284,14 @@ export function chooseCamera({
   const top = ranked[0],
     onAir = ranked.find(r => r.roomId === currentId);
   if (!top || elapsed < FAST_HOLD_MS) return null;
+  if (
+    completingShot &&
+    displayed?.hudVisible &&
+    !displayed.embeddedReplay &&
+    displayed.gamePhase === 'live' &&
+    !displayed.shop
+  )
+    return null;
   if (!onAir) {
     if (displayed?.alive === false || displayed?.spectating)
       return { roomId: top.roomId, reason: '切至存活选手' };

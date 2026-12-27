@@ -134,12 +134,25 @@ function clockTag(relayId, firstDts) {
   return tag;
 }
 
+// Most groups have a single format. If the encoder changes it mid-group,
+// preserve the update at its original packet boundary for late joiners.
+// Keep headers out of the samples used for audio continuity and timing.
+function* withFormatChanges(group) {
+  let offset = 0;
+  for (const change of group.changes) {
+    while (offset < change.before) yield group.tags[offset++];
+    yield change.tag;
+  }
+  while (offset < group.tags.length) yield group.tags[offset++];
+}
+
 export class GopBuffer {
   constructor({ durationMs = 24000, maxBytes = 32 * 1024 * 1024, id = 0 } = {}) {
     this.durationMs = durationMs;
     this.maxBytes = maxBytes;
     this.id = id;
     this.groups = [];
+    this.audioLead = [];
     this.bytes = 0;
     this.config = new Map();
     this.edge = 0;
@@ -150,8 +163,22 @@ export class GopBuffer {
   add(tag, now) {
     const { data, dts, kind, key, config } = tag;
     if (config) {
-      // Sequence headers are small, and a group retains its exact codec.
       if (data.length > 256 * 1024) throw Error('编解码信息过大');
+      const old = this.config.get(kind);
+      if (old) {
+        // Periodic repeats differ only in the FLV timestamp.
+        if (data.length === old.data.length && data.subarray(11, -4).equals(old.data.subarray(11, -4)))
+          return;
+        const group = this.groups.at(-1) ?? (kind === 8 ? this.audioLead.at(-1) : null);
+        if (group) {
+          const changes = (group.changes ??= []);
+          if (changes.length >= 128) throw Error('编解码参数变更过于频繁');
+          changes.push({ before: group.tags.length, tag });
+          this.bytes += data.length;
+          group.size += data.length;
+          this.trim();
+        }
+      }
       // A CDN can put the first AAC sequence header after the first
       // video keyframe, even in the same network read. Backfill its GOP
       // before priming late subscribers. Never replace a prior codec.
@@ -189,11 +216,47 @@ export class GopBuffer {
         config: new Map(this.config),
         audioExpected: tag.audioExpected,
       });
-    const group = this.groups.at(-1);
+    let group = this.groups.at(-1);
+    if (
+      !group &&
+      kind === 8 &&
+      this.videoDts == null &&
+      this.config.has(8) &&
+      dts > (this.audioDts ?? -1)
+    ) {
+      group = this.audioLead.at(-1);
+      if (!group || dts - group.start >= 1000 || group.config.get(8) !== this.config.get(8)) {
+        group = { start: dts, size: 0, tags: [], config: new Map([[8, this.config.get(8)]]) };
+        this.audioLead.push(group);
+      }
+    }
     if (!group) return;
+    // Bytes, codec headers and repeated timestamps are not playback progress.
+    // Require a decodable group before either track can be considered live.
+    if (kind === 9 && dts > (this.videoDts ?? -1)) {
+      this.videoDts = dts;
+      this.videoAt = now;
+    } else if (kind === 8 && dts > (this.audioDts ?? -1)) {
+      this.audioDts = dts;
+      this.audioAt = now;
+    }
     group.size += data.length;
     group.tags.push(tag);
     this.bytes += data.length;
+    this.trim();
+  }
+
+  trim() {
+    // Bound audio that arrives before the first picture. Evict whole blocks.
+    while (
+      this.audioLead.length &&
+      (this.bytes > this.maxBytes ||
+        this.audioLead.length > 96 ||
+        (!this.groups.length && this.bytes > 512 * 1024) ||
+        this.edge - this.audioLead[0].start > Math.min(this.durationMs, 12000))
+    ) {
+      this.bytes -= this.audioLead.shift().size;
+    }
     while (
       this.groups.length &&
       (this.bytes > this.maxBytes ||
@@ -206,16 +269,16 @@ export class GopBuffer {
 
   // Always join on a keyframe. Consumers can request an audio-only stream.
   read(from, until = Infinity, audioOnly = false) {
-    if (!this.groups.length) return null;
+    const groups = audioOnly && this.audioLead.length ? this.audioLead.concat(this.groups) : this.groups;
+    if (!groups.length || (audioOnly && this.audioDts == null)) return null;
     const index = Math.max(
       0,
-      this.groups.findLastIndex(g => g.start <= from),
+      groups.findLastIndex(g => g.start <= from),
     );
-    const group = this.groups[index];
+    const group = groups[index];
     // Some silent sources still advertise audio. Bound the grace period
     // and release the picture even when the audio track never arrives.
-    if (group.audioExpected && !group.config.has(8) && this.edge - this.groups[0].start < 1000)
-      return null;
+    if (group.audioExpected && !group.config.has(8) && this.edge - groups[0].start < 1000) return null;
     const header = Buffer.from(FLV_HEADER);
     header[4] = (group.config.has(8) ? 4 : 0) | (audioOnly ? 0 : 1);
     const parts = [header, clockTag(this.id, group.start)];
@@ -227,12 +290,12 @@ export class GopBuffer {
       }
     }
     let last = -1;
-    for (const g of this.groups.slice(index)) {
+    for (const g of groups.slice(index)) {
       if (g.start > until) break;
-      for (const tag of g.tags) {
+      for (const tag of g.changes ? withFormatChanges(g) : g.tags) {
         if (tag.dts > until || (audioOnly && tag.kind !== 8)) continue;
         parts.push(tag.data);
-        last = Math.max(last, tag.dts);
+        if (!tag.config) last = Math.max(last, tag.dts);
       }
     }
     if (last < 0) return null;

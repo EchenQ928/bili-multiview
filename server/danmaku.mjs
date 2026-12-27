@@ -1,5 +1,6 @@
 import zlib from 'node:zlib';
 import WebSocket from 'ws';
+import { deliver } from './viewerDelivery.mjs';
 import { ChatTimeline, HistoryQueue, historyDelay, historyLine, liveLine } from './chatTimeline.mjs';
 import { getDanmuInfo, getRoomMessages } from './bilibili/chat.mjs';
 import { UA } from './bilibili/auth.mjs';
@@ -87,8 +88,7 @@ class RoomDanmakuClient {
 
   addSubscriber(wsClient) {
     this.subscribers.add(wsClient);
-    if (this.status && wsClient.readyState === WebSocket.OPEN)
-      wsClient.send(JSON.stringify(this.status));
+    if (this.status) deliver(wsClient, JSON.stringify(this.status));
     if (!this.generation && !this.closed) this.connect();
   }
 
@@ -277,11 +277,7 @@ class RoomDanmakuClient {
 
   broadcast(payload) {
     const raw = JSON.stringify(payload);
-    for (const client of this.subscribers) {
-      if (client.readyState === WebSocket.OPEN && !(client.bufferedAmount > 256 * 1024)) {
-        client.send(raw);
-      }
-    }
+    for (const client of this.subscribers) deliver(client, raw);
   }
 
   destroy() {

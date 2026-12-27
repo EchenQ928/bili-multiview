@@ -1,6 +1,14 @@
 import { median } from './samples.mjs';
 import { hudChanges, hudOffset } from './anchors.mjs';
-import { sameScore, scoreboardAt, rostersAt, sameRosters, layoutAt, sameLayout } from './cohort.mjs';
+import {
+  sameScore,
+  scoreboardAt,
+  scoreVote,
+  rostersAt,
+  sameRosters,
+  layoutAt,
+  sameLayout,
+} from './cohort.mjs';
 
 // The same game event appears at local arrival time t[i]. Solve for the
 // relative t[i] values, then delay each source by max(t) - t[i].
@@ -177,11 +185,147 @@ function speechPeak(previous, raw, now) {
   };
 }
 
+// A single replacement camera can be several seconds later than the
+// entire desk even after it has warmed up. Spend only the spare lookahead
+// of that camera. Keep the same relative timestamps for all visible rooms. Never advance a microphone or a second room.
+export function reconnectAdvance(active, resolved, runs, now, budget) {
+  if (!(budget > 0) || active.length < 6) return null;
+  const slow = active.find(s => {
+    const run = runs.get(s);
+    return (
+      !s.isCoach &&
+      !s.isOb &&
+      resolved.get(s.roomId)?.leadMs === 0 &&
+      run?.id === s.relayId &&
+      run?.until > 0 &&
+      now >= run.until &&
+      (now - run.until <= 60000 || s.leadMs < 0)
+    );
+  });
+  if (!slow) return null;
+  const ref = resolved.get(slow.roomId);
+  if (ref.count < 6 || ref.count * 3 < active.length * 2) return null;
+  const votes = [];
+  let next = budget;
+  for (const s of active) {
+    const match = resolved.get(s.roomId);
+    if (s === slow || match?.group !== ref.group) continue;
+    next = Math.min(next, match.leadMs);
+    if (
+      !s.lastSync ||
+      now - s.lastSync > 3500 ||
+      !Number.isFinite(s.leadMs) ||
+      s.syncSource === 'partial' ||
+      s.syncSource === 'calibrating' ||
+      now < (runs.get(s)?.until || 0)
+    )
+      continue;
+    votes.push({ room: s, delta: match.leadMs - s.leadMs });
+  }
+  if (next <= 0 || votes.length < 5) return null;
+  const common = Math.round(median(votes.map(v => v.delta)));
+  if (common < (slow.leadMs < 0 ? 1 : 350)) return null;
+  const agree = votes.filter(v => Math.abs(v.delta - common) <= 130);
+  if (agree.length * 3 < (ref.count - 1) * 2 || !agree.some(v => v.room.isCoach)) return null;
+  const cameras = agree.filter(v => !v.room.isCoach && !v.room.isOb);
+  if (cameras.length < 4 || new Set(cameras.map(v => v.room.team).filter(Boolean)).size < 2) return null;
+  return { group: ref.group, ms: Math.min(common, next) };
+}
+
+// A newly arrived camera may lag an already locked desk. Compare changes
+// on *both* teams before protecting their common origin. A whole team's
+// broadcast delay or an offset present at startup must still be solved.
+function lateCamera(active, resolved, now, budget, previous, repeats) {
+  if (!budget || active.length < 4 || active.some(s => !s.team || s.isOb)) return;
+  const teams = new Set(active.map(s => s.team));
+  const coaches = active.filter(s => s.isCoach).length;
+  if (teams.size > 2 || !coaches || coaches > teams.size || (teams.size === 1 && active.length > 6))
+    return;
+  const slow = active.find(s => !s.isCoach && resolved.get(s.roomId)?.leadMs === 0);
+  if (!slow || !slow.relayId || repeats?.has(slow.roomId)) return;
+  const ref = resolved.get(slow.roomId);
+  if (ref.count < 4 || ref.count < active.length - 1) return;
+  const prior = previous?.room === slow && previous.relay === slow.relayId ? previous : null;
+  const peers = active.filter(s => s !== slow && resolved.get(s.roomId)?.group === ref.group);
+  const votes = peers.filter(
+    s =>
+      !repeats?.has(s.roomId) &&
+      s.lastSync &&
+      now - s.lastSync < 3500 &&
+      ['audio', 'clock', 'hud'].includes(s.syncSource) &&
+      Number.isFinite(s.leadMs),
+  );
+  if (votes.length < 3 || !votes.some(s => s.isCoach) || votes.length * 3 < peers.length * 2) return;
+  if (
+    teams.size === 2 &&
+    [...teams].some(team => votes.filter(s => s.team === team && !s.isCoach).length < 2)
+  )
+    return;
+  const deltas = votes.map(s => resolved.get(s.roomId).leadMs - s.leadMs);
+  const common = Math.round(median(deltas));
+  if (
+    common < (prior || slow.leadMs < 0 ? 1 : 600) ||
+    deltas.some(d => Math.abs(d - common) > 155) ||
+    peers.some(s => resolved.get(s.roomId).leadMs < common - 150)
+  )
+    return;
+  const late = common > budget;
+  return {
+    room: slow,
+    relay: slow.relayId,
+    group: ref.group,
+    ms: common,
+    late,
+    teams,
+    at: now,
+    anchors: new Map(votes.map(s => [s, s.relayId])),
+  };
+}
+
+// Losing a peer to a reconnect, a shop overlay or conflicting OCR is not
+// evidence that a delayed feed is back on time. Withhold its votes while
+// at least two of the original anchors still exist. A new team, relay or recovered clock ends
+// the hold. Never turn a weak vote into a fresh observation.
+function holdLateCamera(prior, active, resolved, now, budget) {
+  if (
+    !prior ||
+    !budget ||
+    now - prior.at >= 12000 ||
+    prior.room.relayId !== prior.relay ||
+    !active.includes(prior.room) ||
+    active.some(s => s.isOb || !prior.teams.has(s.team)) ||
+    active.filter(s => s.isCoach).length > prior.teams.size
+  )
+    return false;
+  const anchors = active.filter(s => prior.anchors.has(s) && prior.anchors.get(s) === s.relayId);
+  if (anchors.length < 2) return false;
+  const ref = resolved.get(prior.room.roomId);
+  if (
+    ref &&
+    anchors.filter(s => {
+      const match = resolved.get(s.roomId);
+      return (
+        match?.group === ref.group &&
+        Math.abs(match.leadMs - s.leadMs) <= 155 &&
+        s.lastSync &&
+        now - s.lastSync < 3500
+      );
+    }).length >= 2
+  )
+    return false;
+  return true;
+}
+
 export class Synchronizer {
   edges = new Map();
   clockEdges = new Map();
   lastRun = 0;
   relayRuns = new WeakMap();
+
+  waiting(room) {
+    const a = this.solo;
+    return !!(a?.late && a.room === room && a.relay === room.relayId);
+  }
 
   // The first GOPs on a replacement relay can arrive in a burst or stall
   // while the CDN reconnects. Do not let it become the slowest reference
@@ -226,6 +370,11 @@ export class Synchronizer {
         b = rooms.get(+sample.b);
       if (!a || !b || a.token !== sample.tokenA || b.token !== sample.tokenB || a.team !== b.team)
         continue;
+      if (
+        (sample.relayA != null && sample.relayA !== a.relayId) ||
+        (sample.relayB != null && sample.relayB !== b.relayId)
+      )
+        continue;
       if (!a.originMs || !b.originMs || !Number.isFinite(sample.confidence) || sample.confidence < 0.34)
         continue;
       if (!Number.isFinite(sample.mediaDeltaMs)) continue;
@@ -260,14 +409,25 @@ export class Synchronizer {
     }
   }
 
-  apply(rooms, now) {
+  apply(rooms, now, different, repeats, delaySec = 0) {
     if (now - this.lastRun < 600) return;
     this.lastRun = now;
+    // An excluded relay can show the same scoreboard several seconds
+    // late. Remove it before *all* audio, HUD and clock edges are built.
     const active = Array.from(rooms.values()).filter(
-      s => s.sourceStatus === 'live' && !s.frames.at(-1)?.embeddedReplay,
+      s => s.sourceStatus === 'live' && !different?.has(s.roomId) && !s.frames.at(-1)?.embeddedReplay,
     );
     const clocks = new Map(active.map(r => [r.roomId, clockOrigin(r, now)]));
     const scores = new Map(active.map(s => [s.roomId, scoreboardAt(s, now)]));
+    // A persistent one-digit OCR glitch must not orphan an existing
+    // audio/clock link. Never use this exception to acquire a new link.
+    const voters = active.filter(
+      s => !s.isCoach && !s.isOb && !repeats?.has(s.roomId) && s.lastSync && now - s.lastSync < 5000,
+    );
+    if (voters.length >= 4) {
+      const { agreed } = scoreVote(voters, now, s => scores.get(s.roomId));
+      for (const [id, pair] of agreed) scores.set(id, pair);
+    }
     const sides = new Map(active.map(s => [s.roomId, rostersAt(s, now)]));
     const layouts = new Map(active.map(s => [s.roomId, layoutAt(s, now)]));
     const compatible = (a, b) => {
@@ -389,13 +549,28 @@ export class Synchronizer {
         if (evidence) edges.push({ a: a.roomId, b: b.roomId, source: 'hud', ...evidence });
       }
     }
-    const resolved = this.stableOffsets(active, edges, now);
+    let resolved = this.stableOffsets(active, edges, now);
+    const budget = Number.isFinite(delaySec) ? clamp(delaySec * 1000 - 4800, 0, 3200) : 0;
+    const prior = this.solo;
+    this.solo = lateCamera(active, resolved, now, budget, prior, repeats);
+    if (!this.solo && holdLateCamera(prior, active, resolved, now, budget)) {
+      this.solo = { ...prior, late: prior.late || prior.ms > budget };
+      resolved = this.stableOffsets(
+        active.filter(s => s !== prior.room),
+        edges,
+        now,
+      );
+    }
+    const advance =
+      this.solo?.at === now
+        ? this.solo
+        : reconnectAdvance(active, resolved, this.relayRuns, now, budget);
     const biggest = Math.max(0, ...Array.from(resolved.values(), x => x.count));
     const group = Array.from(resolved.values()).find(x => x.count === biggest)?.group;
     // If a group drops out, its slowest member no longer gives us a common
     // origin. Keep the last known offset until it can rejoin the same graph.
     const shifts = new Map();
-    if (biggest < active.length) {
+    if (biggest < active.length || different?.size) {
       for (const s of active) {
         const item = resolved.get(s.roomId);
         if (!item || !s.lastSync) continue;
@@ -405,13 +580,28 @@ export class Synchronizer {
       }
     }
     for (const s of rooms.values()) {
+      if (s.leadMs < -budget) s.leadMs = -budget;
+      if (this.waiting(s)) {
+        // Only a fresh reading can advance the muted decoder. Always
+        // keep 4.8 s in reserve, even if the source is much further behind.
+        if (this.solo.at === now) s.leadMs = -budget;
+        s.syncSource = 'calibrating';
+        s.syncConf = 0;
+        continue;
+      }
       const match = resolved.get(s.roomId);
       if (match) {
-        const shift = Math.max(0, median(shifts.get(match.group) || []) || 0);
-        const diff = Math.min(18000, match.leadMs + shift) - (s.leadMs || 0);
+        const shift =
+          advance?.group === match.group
+            ? -advance.ms
+            : Math.max(0, median(shifts.get(match.group) || []) || 0);
+        const diff = clamp(match.leadMs + shift, -budget, 18000) - (s.leadMs || 0);
         if (s.lastSync && Math.abs(diff) > 1900 && match.source === 'clock' && s.syncSource === 'audio')
           continue;
-        const step = s.lastSync ? clamp(diff * 0.38, -220, 220) : diff;
+        const step =
+          s.lastSync && Math.abs(diff) > 1 && !(prior?.late && prior.room === s)
+            ? clamp(diff * 0.38, -220, 220)
+            : diff;
         s.leadMs = Math.round((s.leadMs || 0) + step);
         s.syncSource = match.group === group ? match.source : 'partial';
         s.syncConf = Math.round(match.confidence * 100);

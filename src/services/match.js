@@ -69,7 +69,7 @@ export function standbyCamera(main, players, entries, stats) {
   if (!main || stats[main]?.ready) return null;
   const team = players.find(r => r.roomId === main)?.team;
   const ready = players.filter(
-    ({ roomId: id }) => id !== main && stats[id]?.ready && !entries[id]?.differentMatch,
+    ({ roomId: id }) => id !== main && stats[id]?.ready && !entries[id]?.differentMatch && !entries[id]?.lateCamera,
   );
   const distinct = ready.filter(r => !entries[r.roomId]?.repeatOf);
   const pool = distinct.length ? distinct : ready;

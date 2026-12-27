@@ -19,6 +19,14 @@ export function validRoom(value) {
   return id;
 }
 
+function finish(sink) {
+  try {
+    sink.end();
+  } catch {
+    /* The subscriber is already gone. */
+  }
+}
+
 function byteBatch(tags, audioOnly = false) {
   const parts = [];
   let length = 0;
@@ -43,6 +51,21 @@ export function sourceOrder(info, first = 0) {
   return Array.from({ length: Math.min(length, 3) }, (_, n) => (first + n) % length);
 }
 
+// Rotate both lists independently. After the first HLS retry, using the
+// absolute HLS index as the next native offset can pin a room to the
+// very same two failed FLV hosts for every subsequent reconnect.
+function nextSource(info, first, index) {
+  const native = info.nativeCount;
+  const length = info.flvUrls.length;
+  if (!(native > 0 && native < length)) return (index + 1) % length;
+  const backups = length - native;
+  if (index < native) {
+    return ((index + 1) % native) + (Math.floor(first / native) % backups) * native;
+  }
+  const nextBackup = (index - native + 1) % backups;
+  return ((first + Math.min(native, 2)) % native) + nextBackup * native;
+}
+
 class Relay {
   constructor(pool, roomId, qn, key) {
     this.pool = pool;
@@ -54,25 +77,57 @@ class Relay {
     this.listeners = new Set();
     this.abort = new AbortController();
     this.started = false;
-    this.lastByte = Date.now();
+    this.connectedAt = Date.now();
   }
 
-  subscribe(sink, { warmSec = 0, audioOnly = false } = {}) {
+  get lastMediaAt() {
+    const { videoAt, audioAt } = this.buffer;
+    // The coach analyzer also receives picture for HUD calibration, but
+    // only its audio must progress. An actual camera viewer takes priority.
+    let voice = false;
+    for (const listener of this.listeners) {
+      if (!listener.audioClock) return videoAt ?? this.connectedAt;
+      voice = true;
+    }
+    if (voice) return audioAt ?? this.connectedAt;
+    return Math.max(videoAt ?? 0, audioAt ?? 0, this.connectedAt);
+  }
+
+  subscribe(sink, { warmSec = 0, audioOnly = false, audioClock = false } = {}) {
+    if (this.abort.signal.aborted) {
+      finish(sink);
+      return () => {};
+    }
     clearTimeout(this.idle);
-    const listener = { sink, audioOnly, warmSec, started: false };
+    const listener = { sink, audioOnly, audioClock: audioOnly || audioClock, warmSec, started: false };
     this.listeners.add(listener);
     this.prime(listener);
-    if (!this.started) {
+    if (!this.started && this.listeners.size) {
       this.started = true;
       this.run().catch(() => this.close());
     }
-    return () => {
-      if (!this.listeners.delete(listener)) return;
-      if (!this.listeners.size && !this.abort.signal.aborted) {
-        this.idle = setTimeout(() => this.close(), 3500);
-        this.idle.unref();
-      }
-    };
+    return () => this.detach(listener);
+  }
+
+  detach(listener, failed = false) {
+    // Both error and close can fire for the same socket. Only the last
+    // actual removal may arm the timer, or a new viewer can lose its relay.
+    if (!this.listeners.delete(listener)) return;
+    if (!this.listeners.size && !this.abort.signal.aborted) {
+      this.idle = setTimeout(() => this.close(), 3500);
+      this.idle.unref();
+    }
+    if (failed) finish(listener.sink);
+  }
+
+  write(listener, bytes) {
+    try {
+      if (listener.sink.write(bytes) !== false) return true;
+    } catch {
+      /* A downstream error must never rotate the shared upstream. */
+    }
+    this.detach(listener, true);
+    return false;
   }
 
   prime(listener) {
@@ -84,7 +139,12 @@ class Relay {
     );
     if (!batch) return;
     listener.started = true;
-    listener.sink.start?.(this);
+    try {
+      listener.sink.start?.(this);
+    } catch {
+      this.detach(listener, true);
+      return;
+    }
     // Keep initial WebSocket messages reasonably small even at original quality.
     let parts = [],
       size = 0;
@@ -92,30 +152,35 @@ class Relay {
       parts.push(part);
       size += part.length;
       if (size >= 256 * 1024) {
-        listener.sink.write(parts.length === 1 ? parts[0] : Buffer.concat(parts, size));
+        if (!this.write(listener, parts.length === 1 ? parts[0] : Buffer.concat(parts, size))) return;
         parts = [];
         size = 0;
       }
     }
-    if (size) listener.sink.write(parts.length === 1 ? parts[0] : Buffer.concat(parts, size));
+    if (size) this.write(listener, parts.length === 1 ? parts[0] : Buffer.concat(parts, size));
   }
 
   ingest(chunk) {
-    const now = (this.lastByte = Date.now());
+    const now = Date.now();
     const tags = [];
+    let hasAudio = false;
     this.parser.push(chunk, tag => {
       this.buffer.add(tag, now);
+      if (tag.kind === 8) hasAudio = true;
       tags.push(tag);
     });
     if (!tags.length) return;
     let full, sound;
     for (const listener of this.listeners) {
+      if (listener.audioOnly && !hasAudio) continue;
       if (!listener.started) {
         this.prime(listener);
         continue;
       }
-      const bytes = listener.audioOnly ? (sound ??= byteBatch(tags, true)) : (full ??= byteBatch(tags));
-      if (bytes.length) listener.sink.write(bytes);
+      const bytes = listener.audioOnly
+        ? (sound ??= byteBatch(tags, true))
+        : (full ??= byteBatch(tags, false));
+      if (bytes.length) this.write(listener, bytes);
     }
   }
 
@@ -131,9 +196,9 @@ class Relay {
     for (const index of sourceOrder(info, first)) {
       const attempt = new AbortController();
       const signal = AbortSignal.any([this.abort.signal, attempt.signal]);
-      this.lastByte = Date.now();
+      this.connectedAt = Date.now();
       const watchdog = setInterval(() => {
-        if (Date.now() - this.lastByte > 7500) attempt.abort();
+        if (Date.now() - this.lastMediaAt > 7500) attempt.abort();
       }, 500);
       try {
         // Alternative sources own their CDN policy. Bilibili headers and
@@ -154,9 +219,11 @@ class Relay {
         attempt.abort();
       }
       if (this.abort.signal.aborted) return;
-      this.pool.nextCdn.set(this.key, index + 1);
+      this.pool.nextCdn.set(this.key, nextSource(info, first, index));
       if (this.pool.nextCdn.size > 128) this.pool.nextCdn.delete(this.pool.nextCdn.keys().next().value);
-      if (this.buffer.groups.length) break;
+      // An audio-only listener may already have received a clock before
+      // the first keyframe. Never concatenate two timelines on its pipe.
+      if (this.buffer.groups.length || [...this.listeners].some(s => s.started)) break;
       this.parser = new FlvParser();
       this.buffer = new GopBuffer({ id: ++serial });
     }
@@ -169,13 +236,7 @@ class Relay {
     clearTimeout(this.idle);
     this.abort.abort();
     if (this.pool.relays.get(this.key) === this) this.pool.relays.delete(this.key);
-    for (const { sink } of this.listeners) {
-      try {
-        sink.end();
-      } catch {
-        /* Other subscribers must still be closed. */
-      }
-    }
+    for (const { sink } of this.listeners) finish(sink);
     this.listeners.clear();
   }
 }
@@ -236,7 +297,7 @@ export class RelayPool {
       subscribers: r.listeners.size,
       bytes: r.buffer.bytes,
       bufferedSec: +r.buffer.seconds.toFixed(1),
-      idleMs: Date.now() - r.lastByte,
+      idleMs: Date.now() - r.lastMediaAt,
     }));
   }
 

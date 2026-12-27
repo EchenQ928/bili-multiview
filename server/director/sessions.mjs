@@ -34,7 +34,7 @@ export class DirectorSessions {
 
   attach(ws, id) {
     const hub = this.get(id);
-    hub.addClient(ws);
+    if (hub.addClient(ws) === false) throw Error('观赛窗口已断开');
     if (id) this.arm(id, this.views.get(id));
     ws.once('close', () => {
       hub.removeClient(ws);

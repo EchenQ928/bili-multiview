@@ -34,6 +34,7 @@ export function playbackPlan({
   visible,
   primed,
   initialLock,
+  followVoice = false,
   precise = false,
   shortWindow = false,
   rejoin = false,
@@ -61,9 +62,33 @@ export function playbackPlan({
   if (delayed && Math.abs(error) > (fine ? 0.032 : 0.085)) {
     rate = bound(1 + error * (fine ? 0.135 : 0.064), 0.965, 1.035);
   }
+  // The reference can move *during* a long shot. Only a silent picture
+  // following independent commentary can safely converge faster. Taper
+  // continuously into normal fine control without touching either PTS.
+  if (
+    followVoice &&
+    visible &&
+    fine &&
+    primed &&
+    !seek &&
+    !limited &&
+    target - start > 0.35 &&
+    end - Math.max(target, current) > 0.75 &&
+    Math.abs(error) > 0.115
+  ) {
+    const delta = 0.135 * Math.abs(error) + 0.25 * (Math.abs(error) - 0.115);
+    rate = 1 + Math.sign(error) * Math.min(0.085, delta);
+  }
   if (!delayed && error > 2) rate = 1.025;
   if (end - current < 0.35 && rate > 1) rate = 1;
   return { rate: seek ? 1 : rate, seek: seek ? target : null, error, limited, wait: false, progress: 1 };
+}
+
+// Media rate writes can flush WebKit's render queue. Ignore tiny variation
+// while following a drift, but always release to normal speed immediately.
+export function changeRate(current, rate, since) {
+  const delta = Math.abs(current - rate);
+  return delta > 0.002 && (rate === 1 || delta >= 0.012 || (since >= 700 && delta >= 0.004));
 }
 
 export function clockOrigin(meta, entry) {

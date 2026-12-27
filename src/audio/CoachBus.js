@@ -1,3 +1,4 @@
+import { checkOutput, closeOutput, destination, liveLatency, unlockOutput } from './ProgramOutput.js';
 // Coach audio is decoded from the live source in PyAV. Web Audio schedules
 // those existing samples on a user-unlocked clock, independent of video tiles.
 import { Leveler } from './Leveler.js';
@@ -27,8 +28,9 @@ export class CoachTrack {
     this.qn = qn;
     this.output = ctx.createGain();
     this.output.gain.value = 0;
-    this.output.connect(ctx.destination);
+    this.output.connect(destination(ctx));
     this.queue = [];
+    this.queuedBytes = 0;
     this.next = 0;
     this.level = 0;
     this.leveler = new Leveler();
@@ -56,15 +58,27 @@ export class CoachTrack {
 
   accept(frame, received) {
     if (!frame || this.expired) return;
-    if (this.relay && this.relay !== frame.relay) {
+    if (this.relay != null && this.relay !== frame.relay) {
       this.queue.length = 0;
+      this.queuedBytes = 0;
       this.leveler = new Leveler();
     }
     this.relay = frame.relay;
     this.origin = frame.origin;
+    this.edgeMs = frame.pts + frame.duration * 1000;
     this.lastReceived = received;
     this.queue.push(frame);
-    if (this.queue.length > 420) this.queue.splice(0, this.queue.length - 420);
+    this.queuedBytes += frame.samples.byteLength;
+    // Retain more than the longest 24 s warmup even with large batches.
+    while (this.queue.length > 420 || this.queuedBytes > 6000000) this.dequeue();
+  }
+
+  dequeue() {
+    this.queuedBytes -= this.queue.shift().samples.byteLength;
+  }
+
+  advancedSince(mark) {
+    return this.relay != null && (this.relay !== mark.relay || this.edgeMs > mark.edgeMs + 3);
   }
 
   // Schedule only a short horizon. Small clock drift is corrected through
@@ -73,7 +87,7 @@ export class CoachTrack {
     const ctx = this.ctx;
     if (ctx.state !== 'running' || this.expired) return false;
     const current = ctx.currentTime;
-    const latency = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
+    const latency = liveLatency(ctx);
     if (this.next && this.next < current - 0.03) {
       this.gaps++;
       this.next = 0;
@@ -85,7 +99,7 @@ export class CoachTrack {
       const last = this.next || current + START;
       const diff = target - last;
       if (diff > (this.next ? 0.65 : 0.04)) break;
-      this.queue.shift();
+      this.dequeue();
       if (diff < -0.7 || (!this.next && -diff >= frame.duration)) continue;
       const source = ctx.createBufferSource();
       const buffer = ctx.createBuffer(2, frame.samples.length / 2, RATE);
@@ -126,7 +140,7 @@ export class CoachTrack {
   position(audible = true) {
     const ctx = this.ctx;
     if (this.expired || ctx.state !== 'running') return null;
-    const latency = audible ? (ctx.outputLatency || 0) + (ctx.baseLatency || 0) : 0;
+    const latency = audible ? liveLatency(ctx) : 0;
     return samplePosition(this.slots, this.id, ctx.currentTime - latency);
   }
 
@@ -152,6 +166,7 @@ export class CoachTrack {
     this.slots.length = 0;
     this.output.disconnect();
     this.queue.length = 0;
+    this.queuedBytes = 0;
   }
 }
 
@@ -178,7 +193,7 @@ export class CoachBus {
   position() {
     const ctx = this.ctx;
     if (!this.active || ctx?.state !== 'running') return null;
-    const when = ctx.currentTime - (ctx.baseLatency || 0) - (ctx.outputLatency || 0);
+    const when = ctx.currentTime - liveLatency(ctx);
     if (when >= this.since) return samplePosition(this.active.slots, this.active.id, when);
     const old = this.draining.findLast(route => route.from <= when && when < route.to);
     return old ? samplePosition(old.slots, old.roomId, when) : null;
@@ -267,11 +282,23 @@ export class CoachBus {
       now >= this.retryAt
     ) {
       this.pending = new CoachTrack(this.ctx, this.wanted, delay, this.qn);
+      const previous = this.active;
+      if (
+        previous?.id === this.wanted &&
+        previous.qn === this.qn &&
+        !previous.ended &&
+        !previous.starved &&
+        Number.isFinite(previous.edgeMs)
+      ) {
+        // A decoder restart replays its warm buffer. A fresh arrival time
+        // alone must not replace a healthy queue with the same stalled tail.
+        this.pending.probe = { relay: previous.relay, edgeMs: previous.edgeMs };
+      }
       this.pending.start();
     }
     const active = this.active;
     if (active?.id === this.wanted) {
-      // A large clock correction gets a pre-buffered
+      // A large clock correction gets a new pre-buffered
       // track. Small changes slew in place without interrupting speech.
       // On first join, the shared-speech estimate can arrive after the
       // first half-second has already been scheduled. Allow one early
@@ -308,9 +335,39 @@ export class CoachBus {
         active.gain(this.volume);
       }
     }
-    const next = this.pending;
+    let next = this.pending;
+    if (next?.probe) {
+      if (active && !active.ended && !active.starved && active.advancedSince(next.probe)) {
+        next.close();
+        next = this.pending = null;
+      } else if (next.advancedSince(next.probe)) {
+        next.probe = null;
+      } else {
+        if (next.ended || now - next.started > 12500) {
+          next.close();
+          this.pending = null;
+          this.retryAt = now + 3200;
+        }
+        next = null;
+      }
+    }
     if (next) {
-      next.delay = delay;
+      // Once the first buffer is queued its clock is immutable. Retiming
+      // only later buffers splits a sentence across two timelines. Re-cue
+      // a still-muted track from its own history, without a new decoder.
+      if (!next.next) next.delay = delay;
+      else if (
+        !next.recued &&
+        Math.abs(next.delay - delay) > 115 &&
+        !next.ended &&
+        next.feed?.covers(now - delay, now)
+      ) {
+        const early = next;
+        next = this.pending = new CoachTrack(this.ctx, this.wanted, delay, this.qn);
+        next.recued = true;
+        next.start(early, now);
+        early.close();
+      }
       if (
         next.pump(now, this.normalize) &&
         next.next - this.ctx.currentTime > 0.26 &&
@@ -395,13 +452,18 @@ export class Commentary {
   }
   position() {
     if (!this.ctx) return null;
-    const audibleAt = this.ctx.currentTime - (this.ctx.baseLatency || 0) - (this.ctx.outputLatency || 0);
+    const audibleAt = this.ctx.currentTime - liveLatency(this.ctx);
     if (audibleAt < this.changedAt) return null;
     return this.selected.position();
+  }
+  mount(gesture = false) {
+    this.unmount = null;
+    unlockOutput(this.ctx, gesture);
   }
   unlock() {
     this.channels[0].unlock();
     this.channels[1].ctx = this.ctx;
+    this.mount(true);
   }
   setVolume(v) {
     this.volume = v;
@@ -445,11 +507,19 @@ export class Commentary {
     next.setVolume(this.volume);
   }
   pump(delay, now = Date.now(), offsets = {}) {
+    this.lastPump = now;
+    checkOutput(this.ctx);
     for (const bus of this.channels) {
       if (!bus.wanted) continue;
       bus.normalize = this.normalize;
       bus.pump(bus === this.selected ? delay : (offsets[bus.wanted] ?? delay), now);
     }
+  }
+  // Snapshot delivery continues even when WebKit coalesces background
+  // timers. Refill both tracks together, using the normal audio scheduler.
+  refill(delay, offsets, now = Date.now()) {
+    if (this.lastPump != null && now >= this.lastPump && now - this.lastPump < 180) return;
+    this.pump(delay, now, offsets);
   }
   stop() {
     for (const bus of this.channels) {
@@ -460,6 +530,14 @@ export class Commentary {
     this.paired = false;
     this.selected = this.channels[0];
     this.changedAt = undefined;
+    this.lastPump = undefined;
+    // React can tear down and mount the watcher in the same turn.
+    // Preserve the element that received the original activation.
+    const token = (this.unmount = {});
+
+    queueMicrotask(() => {
+      if (this.unmount === token) closeOutput(this.ctx);
+    });
     this.onChange = null;
     this.volume = 0;
   }

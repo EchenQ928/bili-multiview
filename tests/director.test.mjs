@@ -15,6 +15,72 @@ import { closePicture, distinctCameras } from '../server/director/mirrors.mjs';
 import { matchGroup, resolveScore } from '../server/director/cohort.mjs';
 
 const base = 100000;
+test('换流后等新时钟确认再自动切入，迟到的旧画面和声音不能冒用新时钟', t => {
+  let buffer = { id: 21, originMs: base - 4000 };
+  const hub = new DirectorHub(
+    0,
+    { find: () => ({ buffer }) },
+    { worker: { shutdown() {} }, autoTick: false },
+  );
+  t.after(() => hub.shutdown());
+  const p = {
+    ...player(1, []),
+    relayId: 21,
+    originMs: buffer.originMs,
+    leadMs: 2650,
+    syncSource: 'audio',
+  };
+  hub.squad.set(1, p);
+  const submit = (relayId, mediaMs) =>
+    hub.handleWorkerMessage({ type: 'telemetry', roomId: 1, token: 1, relayId, mediaMs }, base);
+  submit(21, 4000);
+  buffer = { id: 22, originMs: base - 300 };
+  submit(21, 4300);
+  assert.equal(p.relayId, 21);
+  assert.deepEqual(
+    p.frames.map(f => f.mediaMs),
+    [4000],
+  );
+  const stale = hub.getStateSnapshot(base).squad[0];
+  assert.equal(stale.relayPending, true);
+  assert.equal(stale.leadMs, 0);
+  assert.equal(hub.cameras(base, base).players.length, 0);
+  hub.handleWorkerMessage({ type: 'source_status', roomId: 1, token: 1, status: 'live', relayId: 22 });
+  submit(22, 180);
+  submit(21, 4600);
+  assert.deepEqual(
+    p.frames.map(f => f.mediaMs),
+    [180],
+  );
+  assert.equal(p.relayId, 22);
+  assert.ok(!hub.getStateSnapshot(base).squad[0].relayPending);
+  const sync = new Synchronizer();
+  const squad = new Map([
+    [1, p],
+    [2, player(2)],
+  ]);
+  const pair = {
+    a: 1,
+    b: 2,
+    tokenA: 1,
+    tokenB: 2,
+    relayA: 22,
+    relayB: 2,
+    mediaDeltaMs: 650,
+    confidence: 0.93,
+  };
+  sync.observeAudio(
+    [
+      { ...pair, relayA: 21 },
+      { ...pair, relayB: 1 },
+    ],
+    squad,
+    base,
+  );
+  assert.equal(sync.edges.size, 0);
+  sync.observeAudio([pair], squad, base);
+  assert.equal(sync.edges.size, 1);
+});
 const frame = (dt, more = {}) => ({
   ts: base + dt,
   alive: true,
@@ -1066,4 +1132,49 @@ test('终场只剩一路延迟的旧下包，不新增第 29 回合，两个独�
   tick(56000, 'live', 0, 2);
   tick(56400, 'live', 0, 2);
   assert.equal(m.phase, 'live');
+});
+
+test('在播者有交火和多路击杀证据时，最后 269ms 不套用新镜头的预备时间', () => {
+  const trade = { ally: true, killer: '零', victim: '雷兹' };
+  function group(ts, extra = {}) {
+    const read = id =>
+      player(id, [
+        frame(-1180, { feed: [] }),
+        frame(ts - 260, { feed: [] }),
+        frame(ts, { feed: [trade] }),
+        frame(ts + 400, { feed: [trade], feedFresh: false }),
+      ]);
+    const actor = player(
+      1,
+      [-1050, -750, -400, -150, 0, 220, 470, 705].map(d =>
+        frame(d, {
+          detectedAgent: '零',
+          detectedAgentConf: 0.76,
+          shooting: true,
+          enemyInSight: true,
+          ...extra,
+        }),
+      ),
+    );
+    const next = player(2, [
+      frame(0),
+      frame(2250, { killBanner: true, shooting: true, enemyInSight: true }),
+    ]);
+    return [actor, next, read(3), read(4), read(5)];
+  }
+  for (const ts of [269, 42, 0, -210, -380]) {
+    const p = group(ts);
+    assert.equal(choose(p, { elapsed: 2868 }), null, String(ts));
+    if (ts < 0) assert.equal(witnessedDuels(p, base, 4200, 2).has(1), false);
+  }
+  for (const p of [
+    group(-1160),
+    group(269, { shooting: false, enemyInSight: false }),
+    group(269, { detectedAgent: '幽影' }),
+    group(269).slice(0, 3),
+  ]) {
+    assert.equal(choose(p, { elapsed: 2868 })?.roomId, 2);
+  }
+  const p = group(269);
+  assert.equal(choose(p, { ready: new Set([2, 3, 4, 5]) }).roomId, 2);
 });

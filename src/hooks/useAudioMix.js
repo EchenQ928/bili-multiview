@@ -27,6 +27,7 @@ export function useAudioMix({ coach, main, pair, entries, delaySec, qn }) {
     if (next.volume) coachBus.setVolume(next.volume);
   }, []);
   useLayoutEffect(() => {
+    coachBus.mount();
     audioEngine.onBlocked = (isBlocked, id) => {
       if (id) mark(prev => (prev.includes(id) ? prev : [...prev, id]));
     };
@@ -64,6 +65,10 @@ export function useAudioMix({ coach, main, pair, entries, delaySec, qn }) {
     coachBus.select(wanted, fallback ? qn : 80, fallback ? 'player' : 'coach', warm);
     apply(coachBus.audibleId);
   });
+  useLayoutEffect(() => {
+    const s = selection.current;
+    if (document.hidden && s) coachBus.refill(s.delay, s.offsets);
+  }, [entries]);
   const silent = muted || !volume;
   const toggle = () => {
     if (silent) {

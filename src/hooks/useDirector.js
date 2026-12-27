@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { direct } from '../services/api.js';
+import { readyForCut } from '../media/cutClock.js';
 import { presentSnapshot } from '../services/broadcast.js';
 import { standbyCamera } from '../services/match.js';
 import { danmakuClient as events } from '../services/danmakuClient.js';
@@ -50,12 +51,15 @@ export function useDirector({ lineup, controllers, stats }) {
     const ids = players.filter(p => controllers.current.get(p.roomId)?.state.ready).map(p => p.roomId);
     if (subscribed.current) events.reportReady(ids);
   });
-  const change = useStable(id => {
+  const change = useStable((id, snapshot) => {
     if (
       !locked.current &&
       id &&
-      controllers.current.get(id)?.state.ready &&
-      players.some(p => p.roomId === id)
+      players.some(p => p.roomId === id) &&
+      readyForCut(
+        controllers.current.get(id),
+        snapshot?.squad?.find(r => r.roomId === id),
+      )
     )
       cut(id);
   });
@@ -70,8 +74,8 @@ export function useDirector({ lineup, controllers, stats }) {
     } else if (msg.type === 'disconnected') connect(false);
     else if (msg.type === 'director_state') {
       accept(msg.data);
-      if (!msg.data.manual) change(msg.data.currentDirectedRoomId);
-    } else if (msg.type === 'director_switch') change(msg.roomId);
+      if (!msg.data.manual) change(msg.data.currentDirectedRoomId, msg.data);
+    } else if (msg.type === 'director_switch' && !msg.withState) change(msg.roomId);
   });
   useEffect(() => {
     const close = events.onMessage(onMessage);

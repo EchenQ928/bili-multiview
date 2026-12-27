@@ -12,12 +12,12 @@ const playStatus = {
 };
 // Every live POV owns exactly one media element. Program cuts only change
 // stacking, layout and mute gates. Decoder lifetime is independent of focus.
-export default function StreamTile({ room, visible, entry, qn, register, update, stat }) {
+export default function StreamTile({ room, visible, entry, qn, register, update, stat, followVoice }) {
   const ref = useRef(null);
   const options = useRef({});
   const id = room.roomId;
   useLayoutEffect(() => {
-    options.current = { visible, entry, audible: visible, qn };
+    options.current = { visible, entry, audible: visible && !followVoice, qn, followVoice };
   });
   useEffect(() => {
     const el = ref.current;

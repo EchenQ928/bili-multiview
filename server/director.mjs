@@ -1,4 +1,5 @@
 import { localSource } from './media/paths.mjs';
+import { deliver, STATE_LIMIT } from './viewerDelivery.mjs';
 import { VisionWorker } from './director/worker.mjs';
 import { Synchronizer } from './director/sync.mjs';
 import { PlaybackLoad, protectPicture } from './director/load.mjs';
@@ -9,13 +10,16 @@ import { matchGroup, resolveScore } from './director/cohort.mjs';
 
 import { normalizeSquad } from './director/roster.mjs';
 import { refreshOrigin, acceptFrame } from './director/telemetry.mjs';
+import { confirmedSources, pendingRelay } from './director/generation.mjs';
 import { broadcastState } from './director/snapshot.mjs';
 
 export class DirectorHub {
   constructor(port, pool, { worker, autoTick = true } = {}) {
     this.port = port;
     this.pool = pool;
-    this.worker = worker || new VisionWorker(msg => this.handleWorkerMessage(msg));
+    this.retryWarnings = new Map();
+    this.worker =
+      worker || new VisionWorker(msg => this.runStep('画面识别', this.handleWorkerMessage, msg));
     this.clients = new Set();
     this.squad = new Map();
     this.sequence = 0;
@@ -23,6 +27,19 @@ export class DirectorHub {
     this.delaySec = 8;
     this.autoTick = autoTick;
     this.resetMatch();
+  }
+
+  // An uncaught exception on a timer or a child process stream would
+  // otherwise shut down all viewers. Only isolate those two entry points.
+  runStep(name, task, input) {
+    try {
+      task.call(this, input);
+    } catch {
+      const now = Date.now();
+      if (now < this.retryWarnings.get(name)) return;
+      this.retryWarnings.set(name, now + 15000);
+      console.warn(name + '暂时中断，下一次更新时重试');
+    }
   }
 
   resetMatch() {
@@ -50,10 +67,12 @@ export class DirectorHub {
   }
 
   addClient(ws) {
+    const state = JSON.stringify({ type: 'director_state', data: this.getStateSnapshot() });
+    if (!deliver(ws, state, STATE_LIMIT)) return false;
     clearTimeout(this.idle);
     this.idle = null;
     this.clients.add(ws);
-    ws.send(JSON.stringify({ type: 'director_state', data: this.getStateSnapshot() }));
+    return true;
   }
 
   removeClient(ws) {
@@ -69,9 +88,7 @@ export class DirectorHub {
   broadcast(obj) {
     if (!this.clients.size) return;
     const raw = JSON.stringify(obj);
-    for (const ws of this.clients) {
-      if (ws.readyState === 1 && ws.bufferedAmount < 2 * 1024 * 1024) ws.send(raw);
-    }
+    for (const ws of this.clients) deliver(ws, raw, STATE_LIMIT);
   }
 
   publish() {
@@ -81,6 +98,7 @@ export class DirectorHub {
   }
 
   setSquad(rooms = [], config = {}) {
+    this.lastGroup = null;
     const { desired, players, teams, matchKey } = normalizeSquad(rooms, config, this.matchTeams);
     // Keep history and the shared clock across a late join, a temporary
     // offline room or a coach change. A different matchup starts cleanly.
@@ -130,12 +148,12 @@ export class DirectorHub {
         token,
         team: room.team,
         isCoach: room.isCoach,
-        url: localSource(this.port, id, room.qn),
+        url: localSource(this.port, id, room.qn) + (room.isCoach ? '&clock=audio' : ''),
       });
     }
     this.squad = new Map([...desired.keys()].map(id => [id, this.squad.get(id)]));
     if (desired.size && this.autoTick && !this.tickTimer)
-      this.tickTimer = setInterval(() => this.tickDirector(), 220);
+      this.tickTimer = setInterval(() => this.runStep('自动切镜', this.tickDirector), 220);
     if (!desired.size) {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
@@ -189,16 +207,21 @@ export class DirectorHub {
   handleWorkerMessage(msg, now = Date.now()) {
     if (msg.type === 'audio_edges') {
       for (const source of this.squad.values()) refreshOrigin(source, this.pool);
-      this.sync.observeAudio(msg.edges, this.squad, now);
+      this.sync.observeAudio(msg.edges, confirmedSources(this.squad, this.pool), now);
       return;
     }
     const source = this.squad.get(+msg.roomId);
-    if (source && source.token === msg.token) acceptFrame(source, this.pool, msg, now);
+    if (!source || source.token !== msg.token) return;
+    if (msg.relayId != null && this.pool.find(source.roomId, source.qn)?.buffer?.id !== msg.relayId)
+      return;
+    acceptFrame(source, this.pool, msg, now);
   }
 
   cameras(now, viewerTime) {
     const ready = this.readyReport && now - this.readyReport.ts < 3200 ? this.readyReport.ids : null;
-    const roster = this.getVideoPlayers();
+    const roster = this.getVideoPlayers().filter(
+      s => !this.sync.waiting(s) && !pendingRelay(s, this.pool.find(s.roomId, s.qn)?.buffer),
+    );
     const distinct = distinctCameras(roster, viewerTime, this.currentDirectedRoomId, ready);
     const { players, different } = matchGroup(distinct.players, viewerTime);
     for (const [id, first] of distinct.repeats) if (different.has(first)) different.add(id);
@@ -213,9 +236,12 @@ export class DirectorHub {
     if (!this.squad.size || (this.idle && !this.clients.size)) return;
     this.protectProgram(now);
     for (const source of this.squad.values()) refreshOrigin(source, this.pool);
-    this.sync.apply(this.squad, now);
+    // Use the preceding vote so a clock update cannot validate its own input.
+    const confirmed = confirmedSources(this.squad, this.pool);
+    this.sync.apply(confirmed, now, this.lastGroup?.different, this.lastGroup?.repeats, this.delaySec);
     const viewerTime = this.viewerTime(now);
     const analysis = this.cameras(now, viewerTime);
+    this.lastGroup = { different: analysis.different, repeats: analysis.repeats };
     const { players, ready, score } = analysis;
     const observation = sampleMatch(players, viewerTime);
     if (score) observation.scoreTotal = score[0] + score[1];
@@ -227,6 +253,7 @@ export class DirectorHub {
     }
     const auto = this.enabled && !this.manual;
     const predict = auto && this.loadLevel < 2;
+    let cut = false;
     if (auto) {
       const decision = chooseCamera({
         players,
@@ -241,10 +268,13 @@ export class DirectorHub {
       if (decision && decision.roomId !== this.currentDirectedRoomId) {
         this.currentDirectedRoomId = decision.roomId;
         this.lastSwitchAt = now;
-        this.broadcast({ type: 'director_switch', roomId: decision.roomId, ts: now });
+        // Existing clients still receive the compact notification. The
+        // new player commits the cut with this same tick's room clocks.
+        cut = true;
+        this.broadcast({ type: 'director_switch', roomId: decision.roomId, ts: now, withState: true });
       }
     }
-    if (now - this.lastState >= 850 || evolution.changed) {
+    if (cut || now - this.lastState >= 850 || evolution.changed) {
       this.lastState = now;
       if (this.clients.size)
         this.broadcast({ type: 'director_state', data: this.getStateSnapshot(now, analysis) });

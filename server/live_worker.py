@@ -14,6 +14,7 @@ import numpy as np
 
 from embedded_replay import picture_key
 from kill_cue import CueDetector
+from relay_clock import relay_id
 from sync_audio import AudioEnvelope, correlate_rooms
 from vision import REFERENCES, ValorantHudAnalyzer
 
@@ -102,7 +103,7 @@ def analyze_source(config, stop, publish=None):
                 packet["killBanner"] = bool(
                     badge or (duel and packet["selfConfidence"] >= 0.75 and strength >= 0.60)
                 )
-            publish("telemetry", **packet)
+            publish("telemetry", **identity, **packet)
 
     interval = 900 if coach else 300
     protect_to = 0
@@ -114,9 +115,11 @@ def analyze_source(config, stop, publish=None):
         video.codec_context.skip_frame = "NONKEY" if coach else "NONREF"
         if stop.is_set():
             return
-        publish("source_status", roomId=rid, token=token, status="live")
+        generation = relay_id(container)
+        identity = {} if generation is None else {"relayId": generation}
+        publish("source_status", roomId=rid, token=token, status="live", **identity)
         with audio_lock:
-            envelopes[rid] = (config["team"], token, audio)
+            envelopes[rid] = (config["team"], token, audio, generation)
         previous = -float("inf")
         opened = int(time.time() * 1000)
         seen = None
@@ -211,11 +214,15 @@ def audio_sync_loop():
     while True:
         time.sleep(2)
         with audio_lock:
-            snap = {rid: (team, token, env.snapshot()) for rid, (team, token, env) in envelopes.items()}
+            snap = {
+                rid: (team, token, env.snapshot())
+                for rid, (team, token, env, _) in envelopes.items()
+            }
+            generations = {rid: item[3] for rid, item in envelopes.items()}
         if len(snap) < 2:
             continue
         try:
-            edges = correlate_rooms(snap, int(time.time() * 1000), history)
+            edges = correlate_rooms(snap, int(time.time() * 1000), history, generations)
             if edges:
                 emit("audio_edges", edges=edges)
         except Exception as error:

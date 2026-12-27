@@ -7,8 +7,9 @@ the match as they can when correlating overall loudness.
 
 from collections import deque
 
-import av
 import numpy as np
+
+from media.audio_convert import StreamingResampler
 
 STEP_MS = 25
 SAMPLE_RATE = 8000
@@ -27,7 +28,7 @@ class AudioEnvelope:
         self.buckets = deque(maxlen=SIZE)
         self.origin = None
         self.anchors = deque()
-        self.resampler = av.AudioResampler(format="fltp", layout="mono", rate=SAMPLE_RATE)
+        self.resampler = StreamingResampler(format="fltp", layout="mono", rate=SAMPLE_RATE)
         self.tail = np.empty(0, dtype="float32")
         self.next_pts = None
 
@@ -139,7 +140,8 @@ def match_tracks(ref, target, prior=None):
     return round(float(dt[best])), round(min(1.0, float(scores[best]) * 2.9), 3)
 
 
-def correlate_rooms(snapshots, now, history=None):
+def correlate_rooms(snapshots, now, history=None, generations=None):
+    generations = generations or {}
     if history is None:
         history = {}
     for key, (_, stamp) in list(history.items()):
@@ -153,22 +155,26 @@ def correlate_rooms(snapshots, now, history=None):
         for other, other_team, other_token, reference in available:
             if team != other_team:
                 continue
+            a, b = generations.get(other), generations.get(room)
             key = (other, other_token, room, token)
+            if a is not None or b is not None:
+                key += (a, b)
             prior = history.get(key)
             match = match_tracks(reference, current, prior[0] if prior else None)
             if match:
                 delta, confidence = match
                 if confidence >= 0.52:
                     history[key] = (delta, now)
-                edges.append(
-                    dict(
-                        a=other,
-                        b=room,
-                        tokenA=other_token,
-                        tokenB=token,
-                        mediaDeltaMs=delta,
-                        confidence=confidence,
-                    )
+                edge = dict(
+                    a=other,
+                    b=room,
+                    tokenA=other_token,
+                    tokenB=token,
+                    mediaDeltaMs=delta,
+                    confidence=confidence,
                 )
+                if a is not None or b is not None:
+                    edge.update(relayA=a, relayB=b)
+                edges.append(edge)
         available.append((room, team, token, current))
     return edges

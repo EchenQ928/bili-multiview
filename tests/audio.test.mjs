@@ -570,3 +570,112 @@ test('校时时复用同一路已解码音频，换队或超过缓存范围才�
   assert.ok(sockets.every(s => s.closed));
   assert.equal(feed.bytes, 0);
 });
+
+test('候选麦已排程后才收到正负 650 毫秒校时，首句沿用同一连接按新位置连续播放', t => {
+  const oldWS = globalThis.WebSocket,
+    oldLoc = globalThis.location;
+  globalThis.location = { href: 'http://127.0.0.1:3457/' };
+  let opened = 0;
+  globalThis.WebSocket = class {
+    constructor() {
+      opened++;
+    }
+    close() {
+      this.onclose?.();
+    }
+  };
+  t.after(() => {
+    globalThis.WebSocket = oldWS;
+    globalThis.location = oldLoc;
+  });
+  for (const offset of [650, -650]) {
+    const bus = new CoachBus(),
+      ctx = (bus.ctx = context()),
+      now = Date.now();
+    const play = (ms, delay) => {
+      ctx.currentTime = ms / 1000;
+      bus.pump(delay, now + ms);
+    };
+    const before = opened;
+    bus.select(11);
+    play(0, 8000);
+    const original = bus.pending,
+      feed = original.feed;
+    for (let i = 0; i < 58; i++) feed.accept(packet(i * 100, now - 10000));
+    play(55, 8000);
+    assert.ok(original.next > 0 && !original.position(false));
+    for (let ms = 110; ms <= 2150; ms += 55) {
+      play(ms, 8000 + offset);
+      if (ms < 275) continue;
+      const location = bus.position();
+      assert.ok(
+        location && Math.abs(location.mediaMs - (2000 + ms - offset)) < 4,
+        JSON.stringify({ ms, offset, at: location?.mediaMs }),
+      );
+      assert.equal(bus.active.feed, feed);
+      assert.equal(bus.active.gaps, 0);
+    }
+    assert.ok(original.expired);
+    assert.equal(bus.gapCount, 0);
+    assert.equal(opened, before + 1);
+    bus.stop();
+  }
+});
+
+test('预热时重复的旧片不能冒充中断恢复，原音轨自行恢复时释放多余解码器', t => {
+  const oldWS = globalThis.WebSocket,
+    oldLoc = globalThis.location;
+  globalThis.location = { href: 'http://127.0.0.1:3457/' };
+  let sockets = 0;
+  globalThis.WebSocket = class {
+    constructor() {
+      sockets++;
+    }
+    close() {
+      this.onclose?.();
+    }
+  };
+  t.after(() => {
+    globalThis.WebSocket = oldWS;
+    globalThis.location = oldLoc;
+  });
+  for (const revived of [false, true]) {
+    const bus = new CoachBus(),
+      ctx = (bus.ctx = context()),
+      now = Date.now(),
+      count = sockets;
+    const play = ms => {
+      ctx.currentTime = ms / 1000;
+      bus.pump(8000, now + ms);
+    };
+    const fill = (track, first, last) => {
+      for (let i = first; i < last; i++) track.feed.accept(packet(i * 100, now - 8000));
+    };
+    bus.select(11);
+    play(0);
+    const first = bus.pending;
+    fill(first, 0, 95);
+    // wall time in this test runs ahead of Date.now()
+    first.lastReceived = now;
+    for (let i = 1; i <= 33; i++) play(i * 100);
+    const probe = bus.pending;
+    assert.ok(probe && bus.active === first);
+    fill(probe, 10, 95);
+    probe.lastReceived = now + 3300;
+    for (let i = 34; i <= 70; i++) play(i * 100);
+    assert.equal(sockets, count + 2);
+    assert.equal(bus.active, first);
+    assert.equal(bus.pending, probe);
+    assert.equal(probe.sources.size, 0);
+    const good = revived ? first : probe;
+    fill(good, 95, 108);
+    good.lastReceived = now + 7100;
+    play(7100);
+    play(7220);
+    assert.equal(bus.active, good);
+    assert.equal(bus.pending, null);
+    assert.equal((revived ? probe : first).expired, true);
+    assert.equal(bus.gapCount, 0);
+    bus.stop();
+  }
+});

@@ -10,8 +10,11 @@ function relayHttp(req, res, pool) {
   const stop = relay.subscribe(
     {
       write(bytes) {
-        if (res.destroyed) return;
-        if (res.writableLength > 24 * 1024 * 1024) return res.destroy();
+        if (res.destroyed) return false;
+        if (res.writableLength > 24 * 1024 * 1024) {
+          res.destroy();
+          return false;
+        }
         res.write(bytes);
       },
       end() {
@@ -19,7 +22,11 @@ function relayHttp(req, res, pool) {
         res.end();
       },
     },
-    { warmSec: +req.query.warm || 0, audioOnly: req.query.audio === '1' },
+    {
+      warmSec: +req.query.warm || 0,
+      audioOnly: req.query.audio === '1',
+      audioClock: req.query.clock === 'audio',
+    },
   );
   res.once('close', stop);
   res.once('error', stop);
@@ -30,8 +37,11 @@ export function relayWebSocket(ws, url, pool) {
   const stop = relay.subscribe(
     {
       write(bytes) {
-        if (ws.readyState !== 1) return;
-        if (ws.bufferedAmount > 24 * 1024 * 1024) return ws.close(1011, 'Slow consumer');
+        if (ws.readyState !== 1) return false;
+        if (ws.bufferedAmount > 24 * 1024 * 1024) {
+          ws.close(1011, 'Slow consumer');
+          return false;
+        }
         ws.send(bytes, { binary: true });
       },
       end() {

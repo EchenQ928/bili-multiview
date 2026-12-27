@@ -172,6 +172,130 @@ function similarDigits(a, b) {
   );
 }
 
+// A bright background behind the transparent score can turn 0 into 6 or
+// 8 for several seconds. Do not drop a whole POV on that evidence alone.
+// A reset to 0-0, an ordinary one-point change and an unverified roster
+// must still go through the normal match checks.
+function recentAgreement(p, at, expected, actual) {
+  if (
+    !expected ||
+    !actual ||
+    (!actual[0] && !actual[1]) ||
+    actual.filter((v, i) => v !== expected[i]).length !== 1 ||
+    Math.abs(actual[0] + actual[1] - expected[0] - expected[1]) < 2
+  )
+    return false;
+  const current = atTime(p, at);
+  if (
+    !current?.hudVisible ||
+    current.embeddedReplay ||
+    at - (p.leadMs || 0) - current.ts > 1500 ||
+    !current.scoreboard ||
+    !sameScore(current.scoreboard, actual, false) ||
+    !['live', 'buy_phase'].includes(current.gamePhase) ||
+    !Number.isFinite(current.clockSec)
+  )
+    return false;
+  const now = at - (p.leadMs || 0);
+  let last,
+    previous = now,
+    reads = 0;
+  for (let i = p.frames.length - 1; i >= 0; i--) {
+    const f = p.frames[i];
+    if (f.ts > now) continue;
+    if (
+      now - f.ts > 20000 ||
+      previous - f.ts > 2650 ||
+      f.embeddedReplay ||
+      f.gamePhase !== current.gamePhase
+    )
+      break;
+    if (!f.hudVisible || f.scoreboard?.length !== 2 || !Number.isFinite(f.clockSec)) continue;
+    previous = f.ts;
+    const dt = f.clockSec - current.clockSec;
+    if (dt < -1 || dt > (now - f.ts) / 1000 + 2) break;
+    if (!sameScore(f.scoreboard, expected, false)) {
+      if (!sameScore(f.scoreboard, actual, false)) break;
+      continue;
+    }
+    last ??= f.ts;
+    if (++reads >= 3 && last - f.ts >= 550) return true;
+  }
+  return false;
+}
+
+// Only waive a score veto. The independent layout, duplicates and
+// freshness checks still apply, and the raw score is never rewritten.
+export function supportedReading(p, at, expected, actual, witnesses) {
+  if (
+    witnesses.length < 3 ||
+    !p.team ||
+    p.isCoach ||
+    p.isOb ||
+    !recentAgreement(p, at, expected, actual)
+  )
+    return false;
+  const sides = rostersAt(p, at - (p.leadMs || 0));
+  if (sides.some(s => !s || s.size !== 5)) return false;
+  const frame = atTime(p, at),
+    teams = new Set(),
+    seen = new Set([p.roomId]);
+  for (const q of witnesses) {
+    if (seen.has(q.roomId) || !q.team || q.isCoach || q.isOb || q.repeatOf || q.differentMatch) continue;
+    const f = atTime(q, at),
+      reverse = p.team !== q.team;
+    if (
+      !f?.hudVisible ||
+      f.embeddedReplay ||
+      f.gamePhase !== frame.gamePhase ||
+      at - (q.leadMs || 0) - f.ts > 1500 ||
+      !Number.isFinite(f.clockSec) ||
+      Math.abs(f.clockSec - frame.clockSec) > 1 ||
+      !f.scoreboard ||
+      !sameScore(expected, f.scoreboard, reverse)
+    )
+      continue;
+    const other = rostersAt(q, at - (q.leadMs || 0));
+    if (!sides.every((team, i) => [...team].every(agent => other[reverse ? 1 - i : i]?.has(agent))))
+      continue;
+    teams.add(q.team);
+    seen.add(q.roomId);
+    if (seen.size >= 4 && teams.size === 2) return true;
+  }
+  return false;
+}
+
+// The synchronizer works near the live edge, while the director works
+// on delayed footage. Each uses only the scores available at its own time.
+// A corroborated value is local to this comparison, never a score event.
+export function scoreVote(players, at, read) {
+  const home = players[0]?.team,
+    groups = new Map(),
+    scoreOf = new Map(),
+    agreed = new Map();
+  for (const p of players) {
+    const pair = read(p);
+    if (!pair) continue;
+    const key = (home === p.team ? pair : [pair[1], pair[0]]).join('/');
+    groups.set(key, (groups.get(key) || 0) + 1);
+    scoreOf.set(p.roomId, key);
+  }
+  const [winner, next] = [...groups.entries()].sort((a, b) => b[1] - a[1]);
+  const result = { groups, scoreOf, winner, next, agreed };
+  if (!next || winner[1] < 3 || winner[1] <= next[1]) return result;
+  const witnesses = players.filter(s => scoreOf.get(s.roomId) === winner[0]);
+  for (const source of players) {
+    const key = scoreOf.get(source.roomId);
+    if (!key || groups.get(key) !== 1) continue;
+    const local = k =>
+      home === source.team ? k.split('/').map(Number) : k.split('/').map(Number).reverse();
+    const expected = local(winner[0]);
+    if (supportedReading(source, at, expected, local(key), witnesses))
+      agreed.set(source.roomId, expected);
+  }
+  return result;
+}
+
 // A custom practice lobby may freeze at 1:40 with no opponent while
 // the rest of the team waits for the next map. Require a sustained freeze
 // and several other rooms in the lobby. A lone advancing clock still counts.
@@ -212,30 +336,104 @@ function soloPractice(players, viewerTime) {
   return reads >= 6 && at - first >= 3900 ? source : null;
 }
 
-export function matchGroup(players, viewerTime) {
-  const left = players[0]?.team,
-    groups = new Map();
-  const scoreOf = new Map();
-  const different = new Set();
-  const practice = soloPractice(players, viewerTime);
+// A lobby, a firing range and missing telemetry are different things.
+// Only four seconds of fresh lobby footage can count as an idle vote.
+function lobbyState(p, at) {
+  let reads = 0;
+  for (let i = p.frames.length - 1; i >= 0; i--) {
+    const f = p.frames[i];
+    if (f.ts > at) continue;
+    if (at - f.ts > 6000 || f.embeddedReplay || (!reads && at - f.ts > 1500)) break;
+    if (f.hudVisible || f.gamePhase !== 'unknown') {
+      const zero = f.scoreboard?.[0] === 0 && f.scoreboard[1] === 0;
+      const action = Number.isFinite(f.clockSec) || f.shop || f.killBanner || f.spikePlanted;
+      if (!action && (f.gamePhase === 'unknown' || (zero && !f.aliveEnemies?.length))) return null;
+      return zero ? 'opening' : 'active';
+    }
+    if (++reads >= 5 && at - f.ts >= 3800) return 'idle';
+  }
+  return null;
+}
+
+// A streamer can play a montage with no visible media controls. Require
+// both teams to be waiting, and only one POV showing a game. Never latch
+// the exclusion across a reconnect, a real 0-0 or a second active POV.
+function soloMontage(players, now) {
+  if (players.length < 6) return null;
+  let source,
+    left = 0,
+    right = 0;
+  const team = players[0].team;
   for (const p of players) {
-    if (p === practice || atTime(p, viewerTime)?.embeddedReplay) {
-      different.add(p.roomId);
+    const state = lobbyState(p, now - (p.leadMs || 0));
+    if (state === 'opening') return null;
+    if (state === 'idle') {
+      if (p.team === team) left++;
+      else if (p.team) right++;
+    } else if (state === 'active') {
+      if (source) return null;
+      source = p;
+    }
+  }
+  if (!source || left + right < 5 || left < 2 || right < 2) return null;
+  const at = now - (source.leadMs || 0);
+  return scoreReversed(source.frames, at) ? source : null;
+}
+
+function scoreReversed(frames, at) {
+  // A side swap exchanges the digits, but neither team loses points.
+  // Ignore the common isolated 3/8 misread and a one-point transition.
+  let later,
+    last,
+    first,
+    count = 0,
+    checked = false;
+  for (let i = frames.length - 1; i >= 0; i--) {
+    const f = frames[i];
+    if (f.ts > at) continue;
+    if (at - f.ts > 40000 || f.embeddedReplay) break;
+    if (!f.hudVisible || f.gamePhase === 'unknown' || f.scoreboard?.length !== 2) continue;
+    const score = f.scoreboard;
+    if (!score[0] && !score[1]) break;
+    if (!last || !sameScore(last, score, false)) {
+      last = score;
+      first = f.ts;
+      count = 1;
+      checked = false;
       continue;
     }
-    const pair = scoreboardAt(p, viewerTime - (p.leadMs || 0));
-    if (!pair) continue;
-    const key = (left === p.team ? pair : [...pair].reverse()).join('/');
-    groups.set(key, (groups.get(key) || 0) + 1);
-    scoreOf.set(p.roomId, key);
+    if (checked || ++count < 4 || first - f.ts < 900) continue;
+    checked = true;
+    const ordered = score[0] <= score[1] ? score : [score[1], score[0]];
+    if (
+      later &&
+      (ordered[0] >= later[0] + 2 || ordered[1] >= later[1] + 2) &&
+      !similarDigits(ordered.join('/'), later.join('/')) &&
+      !similarDigits(ordered.join('/'), later[1] + '/' + later[0])
+    )
+      return true;
+    later = ordered;
   }
-  const [winner, next] = [...groups.entries()].sort((a, b) => b[1] - a[1]);
+  return false;
+}
+
+export function matchGroup(players, viewerTime) {
+  const left = players[0]?.team;
+  const different = new Set();
+  const practice = soloPractice(players, viewerTime) || soloMontage(players, viewerTime);
+  const { groups, scoreOf, winner, next, agreed } = scoreVote(players, viewerTime, p => {
+    if (p === practice || atTime(p, viewerTime)?.embeddedReplay) {
+      different.add(p.roomId);
+      return null;
+    }
+    return scoreboardAt(p, viewerTime - (p.leadMs || 0));
+  });
   if (winner && next) {
     // If both sources disagree, stay on the first configured side until
     // evidence resolves the tie. Avoid automatic swaps between matches.
     const stable = scoreTransition(players, scoreOf, viewerTime, left, groups);
     for (const [id, key] of scoreOf) {
-      if (key === winner[0] || stable.has(id)) continue;
+      if (key === winner[0] || stable.has(id) || agreed.has(id)) continue;
       const source = players.find(s => s.roomId === id);
       if (
         key === '0/0' &&

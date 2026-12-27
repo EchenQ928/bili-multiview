@@ -1,4 +1,23 @@
 export const RATE = 48000;
+const endMs = frame => frame.pts + frame.duration * 1000;
+
+// A reconnect uses another relay id. Within one relay a repeated PTS is
+// old audio, not progress. Allow FLV millisecond rounding and keep both
+// channels of a partially overlapping block on the same sample boundary.
+function after(last, frame) {
+  if (!last || last.relay !== frame.relay) return frame;
+  const overlap = endMs(last) - frame.pts;
+  if (overlap <= 3 && frame.pts > last.pts) return frame;
+  const skip = Math.round((overlap * RATE) / 1000);
+  if (2 * skip >= frame.samples.length) return null;
+  const samples = frame.samples.slice(2 * skip);
+  return {
+    ...frame,
+    pts: frame.pts + (skip * 1000) / RATE,
+    samples,
+    duration: samples.length / 2 / RATE,
+  };
+}
 
 export function readFrame(data) {
   if (
@@ -42,10 +61,12 @@ export class PcmFeed {
     ws.onerror = () => ws.close();
   }
   accept(data) {
-    const frame = readFrame(data);
-    if (!frame || this.ended) return;
+    const incoming = readFrame(data);
+    if (!incoming || this.ended) return;
     const last = this.history.at(-1);
-    if (last && (last.relay !== frame.relay || frame.pts < last.pts || frame.pts - last.pts > 400)) {
+    const frame = after(last, incoming);
+    if (!frame) return;
+    if (last && (last.relay !== frame.relay || frame.pts - endMs(last) > 70)) {
       this.history.length = 0;
       this.bytes = 0;
     }
@@ -65,7 +86,7 @@ export class PcmFeed {
     const last = this.history.at(-1);
     if (!last || this.ended || now - this.received > 1500) return false;
     const target = when - last.origin;
-    return this.history[0].pts <= target && last.pts >= target + 350;
+    return this.history[0].pts <= target && endMs(last) >= target + 350;
   }
   join(track, when) {
     this.listeners.add(track);
@@ -74,7 +95,7 @@ export class PcmFeed {
     // Use the latest relay epoch even if it settled during the warmup.
     const from = when - last.origin - 250;
     for (const frame of this.history) {
-      if (frame.pts >= from) track.accept(frame, this.received);
+      if (endMs(frame) > from) track.accept(frame, this.received);
     }
   }
   leave(track) {

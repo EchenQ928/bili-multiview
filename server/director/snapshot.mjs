@@ -1,4 +1,5 @@
 import { atTime } from './samples.mjs';
+import { pendingRelay } from './generation.mjs';
 import { identifyAgents } from './agents.mjs';
 import { tactics } from './tactics.mjs';
 
@@ -46,8 +47,11 @@ export function broadcastState(hub, now, analysis) {
   const slots = [];
   for (const s of hub.squad.values()) {
     const buffer = hub.pool.find(s.roomId, s.qn)?.buffer;
-    const stale = buffer && s.relayId && s.relayId !== buffer.id;
+    const stale = pendingRelay(s, buffer);
+    const lateCamera = hub.sync?.waiting(s) || undefined;
     slots.push({
+      lateCamera,
+      relayPending: stale || undefined,
       roomId: s.roomId,
       team: s.team,
       isCoach: s.isCoach || undefined,
@@ -58,7 +62,7 @@ export function broadcastState(hub, now, analysis) {
       syncSource: stale ? 'calibrating' : s.syncSource,
       leadMs: stale ? 0 : s.leadMs,
       syncTargetLagSec: hub.delaySec + (stale ? 0 : s.leadMs) / 1000,
-      telemetry: stale || s.isCoach ? null : atTime(s, viewerTime),
+      telemetry: stale || lateCamera || s.isCoach ? null : atTime(s, viewerTime),
     });
   }
   const squad = identifyAgents(slots);

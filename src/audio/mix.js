@@ -19,6 +19,9 @@ export function audioVideoSkew(video, sound, main, entries) {
       !stamp?.relayId ||
       stamp.relayId !== entry?.relayId ||
       entry.differentMatch ||
+      !Number.isFinite(stamp.mediaMs) ||
+      !Number.isFinite(entry.originMs) ||
+      !Number.isFinite(entry.leadMs) ||
       !['audio', 'clock', 'hud'].includes(entry.syncSource)
     )
       return null;

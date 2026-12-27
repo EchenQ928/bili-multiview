@@ -1,4 +1,4 @@
-import { bufferedWindow, clockOrigin, playbackPlan } from './clock.js';
+import { bufferedWindow, changeRate, clockOrigin, playbackPlan } from './clock.js';
 import { audioEngine } from '../audio/AudioEngine.js';
 
 export class StreamController {
@@ -77,6 +77,7 @@ export class StreamController {
     this.fpsSample = null;
     this.skewSince = 0;
     this.lastCorrection = 0;
+    this.lastRateChange = 0;
     this.liveAnchor = null;
   }
 
@@ -298,6 +299,15 @@ export class StreamController {
       now,
       mediaOrigin: origin ?? (hls ? this.liveAnchor : null),
       precise: origin != null,
+      followVoice:
+        locked &&
+        this.settings.followVoice &&
+        !audible &&
+        v.muted &&
+        !v.paused &&
+        !v.seeking &&
+        v.readyState >= 2 &&
+        !globalThis.document?.hidden,
       shortWindow: hls && now - this.opened > Math.max(10000, targetLag * 1000 + 1500),
       rejoin: this.skewSince && now - this.skewSince > 4500 && now - this.lastCorrection > 14000,
       visible: visible || audible,
@@ -324,7 +334,10 @@ export class StreamController {
       this.skewSince = 0;
       this.lastWait = now;
     }
-    if (Math.abs(v.playbackRate - plan.rate) > 0.002) v.playbackRate = plan.rate;
+    if (changeRate(v.playbackRate, plan.rate, now - this.lastRateChange)) {
+      v.playbackRate = plan.rate;
+      this.lastRateChange = now;
+    }
     this.primed = true;
     // play() can be queued while the seek is completing. Waiting for the
     // next poll adds a quarter-second at cold start and on late joins.

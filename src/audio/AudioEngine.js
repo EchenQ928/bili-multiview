@@ -57,6 +57,9 @@ export class AudioEngine {
       return;
     }
     if (this.blocked.has(+id)) return;
+    // A muted picture can be catching up to the coach clock. Release the
+    // extra rate before the very first audible sample of native sound.
+    if (el.muted && (el.playbackRate < 0.965 || el.playbackRate > 1.035)) el.playbackRate = 1;
     if (el.volume !== gain) el.volume = gain;
     if (el.muted && !this.blocked.has(+id)) el.muted = false;
     if (el.paused && el.readyState >= 2 && el.dataset?.holding !== 'true' && !this.blocked.has(+id)) {

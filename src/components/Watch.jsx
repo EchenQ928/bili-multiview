@@ -32,7 +32,7 @@ import '../styles/watch.css';
 
 const fallback = { syncTargetLagSec: delaySec };
 
-function CameraMenu({ lineup, graphics, stats, main, select }) {
+function CameraMenu({ lineup, graphics, stats, main, select, entries }) {
   return (
     <section className="popup camera-menu" aria-label="选择选手视角">
       {lineup.sides.map(side => {
@@ -64,6 +64,8 @@ function CameraMenu({ lineup, graphics, stats, main, select }) {
                   {!current && data?.pov && <Eye aria-label="正在观战这位队友" />}
                   {!stat?.ready ? (
                     <small>{live(p) ? '连接中' : '未开播'}</small>
+                  ) : entries[p.roomId]?.lateCamera ? (
+                    <small title="延迟较高，可以手动查看">高延迟</small>
                   ) : (
                     total && (
                       <small
@@ -150,7 +152,7 @@ export default function Watch({ lineup, match, status, exit, onVoice }) {
   const person = players.find(p => p.roomId === main);
   const coach = pair.find(p => p.team === person?.team);
   const audio = useAudioMix({ coach, main, pair, entries, delaySec, qn: quality });
-  usePlayback({ main, controllers, entries, audio });
+  usePlayback({ main, controllers, entries, audio, ready: !!stats[main]?.ready });
   const controls = useControls({
     players,
     select,
@@ -201,6 +203,7 @@ export default function Watch({ lineup, match, status, exit, onVoice }) {
             key={room.roomId}
             room={room}
             visible={room.roomId === main}
+            followVoice={room.roomId === main && !manual && !!voice && audio.track.state === 'playing'}
             qn={quality}
             entry={entries[room.roomId] || fallback}
             stat={stats[room.roomId]}
@@ -234,7 +237,7 @@ export default function Watch({ lineup, match, status, exit, onVoice }) {
             </button>
           )}
           {menu === 'cameras' && (
-            <CameraMenu {...{ lineup, graphics, stats, main }} select={selectRoom} />
+            <CameraMenu {...{ lineup, graphics, stats, main, entries }} select={selectRoom} />
           )}
           {menu === 'voice' && (
             <section className="popup mic-menu" aria-label="语音选择">

@@ -32,7 +32,7 @@ export function installSockets(server, context) {
   };
   register('/ws/danmaku', 12, 8192, (ws, url) => control(ws, url, context));
   register('/ws/flv', 36, 1024, (ws, url) => relayWebSocket(ws, url, pool));
-  register('/ws/audio', 6, 1024, (ws, url) => serveCoach(ws, url, pool, getPort()));
+  register('/ws/audio', 6, 1024, (ws, url) => serveCoach(ws, url, pool));
 
   server.on('upgrade', (req, socket, head) => {
     if (!isLocalRequest(req, getPort(), dev)) return socket.destroy();

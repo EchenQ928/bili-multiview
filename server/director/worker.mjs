@@ -4,6 +4,7 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { PROJECT_ROOT } from '../storage.mjs';
 import { python } from '../media/paths.mjs';
+import { terminateWorker } from '../workerLifetime.mjs';
 
 const script = path.join(PROJECT_ROOT, 'server/live_worker.py');
 
@@ -92,7 +93,7 @@ export class VisionWorker {
     this.proc = null;
     if (proc) {
       proc.stdin.end();
-      proc.kill();
+      terminateWorker(proc);
     }
   }
 }

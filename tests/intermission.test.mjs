@@ -172,8 +172,17 @@ test('实际导播台只在自动模式轮换，用户接管时不发切镜消�
   assert.equal(desk.currentDirectedRoomId, 11);
   assert.equal(events.length, 0);
   desk.manual = false;
+  desk.clients.add({});
+  desk.lastState = now;
   desk.tickDirector(now + 440);
   assert.equal(desk.currentDirectedRoomId, 21);
-  assert.equal(events.length, 1);
-  assert.equal(events[0].type, 'director_switch');
+  assert.deepEqual(
+    events.map(e => e.type),
+    ['director_switch', 'director_state'],
+  );
+  assert.equal(events[0].withState, true);
+  assert.equal(events[1].data.serverTime, events[0].ts);
+  assert.equal(events[1].data.currentDirectedRoomId, 21);
+  assert.equal(events[1].data.squad.find(p => p.roomId === 21).leadMs, 2300);
+  assert.equal(desk.lastState, now + 440);
 });

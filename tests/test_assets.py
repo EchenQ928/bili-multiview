@@ -90,3 +90,9 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(len(edges), 1)
         self.assertEqual(edges[0]["mediaDeltaMs"], 2000)
         self.assertEqual(set(history), {(1, 159, 2, 161)})
+
+        history.clear()
+        result = correlate_rooms(snapshots, 14000, history, {1: 9, 2: 10})
+        self.assertEqual((result[0]["relayA"], result[0]["relayB"]), (9, 10))
+        correlate_rooms(snapshots, 15000, history, {1: 19, 2: 10})
+        self.assertEqual(len(history), 2)

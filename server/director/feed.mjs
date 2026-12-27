@@ -1,3 +1,5 @@
+import { revivedBefore } from './revival.mjs';
+
 // Normalize each POV's team colours before comparing the same elimination.
 // Only a fresh visual read is a vote. Cached rows and vertically shifting
 // notifications must never create events at the start of a stream.
@@ -19,7 +21,13 @@ function observe(s, opponent, until, start, finish) {
       if (!row.victim || typeof row.ally !== 'boolean') continue;
       const key = Number(row.ally) + '/' + row.victim;
       let record = pending.get(key);
-      if (!record || ts - record.last > 4800) {
+      const possibleReturn =
+        record &&
+        row.victim === '暮蝶' &&
+        ts - record.last > 2050 &&
+        ts - record.last <= 4800 &&
+        ts - record.ts >= 3400;
+      if (!record || ts - record.last > 4800 || possibleReturn) {
         const personal = f.killBanner && row.ally && f.killDetails?.some(k => k.row === row.row);
         const fresh = personal || (previous != null && ts - previous <= 1350);
         const team = row.ally ? s.team : opponent;
@@ -32,6 +40,7 @@ function observe(s, opponent, until, start, finish) {
           weapons: new Set(),
           room: s.roomId,
         };
+        if (possibleReturn) record.possibleReturn = true;
         pending.set(key, record);
         if (fresh && ts >= start) results.push(record);
       }
@@ -185,6 +194,13 @@ export function sharedFeed(players, until, order, windowMs = 15500, finish = fal
   }
   const events = [];
   for (const { team, victim, views } of groups) {
+    let restored;
+    if (victim === '暮蝶' && [...views.values()].some(v => v.possibleReturn)) {
+      const at = Math.min(...[...views.values()].map(v => v.ts));
+      if (views.size >= 3 && team) restored = revivedBefore(players, team, victim, at);
+      if (!restored) for (const [id, v] of views) if (v.possibleReturn) views.delete(id);
+      if (!views.size) continue;
+    }
     const counts = new Map();
     for (const v of views.values()) counts.set(v.killer, (counts.get(v.killer) || 0) + 1);
     const [best, other] = [...counts].sort((a, b) => b[1] - a[1]);
@@ -204,6 +220,25 @@ export function sharedFeed(players, until, order, windowMs = 15500, finish = fal
         ownsShot(s, ts, until, killer, victim),
     );
     const shooter = shooters.length === 1 ? shooters[0] : null;
+    if (
+      restored &&
+      (list.length < 3 ||
+        !shooter?.frames.some(
+          f =>
+            f.hudVisible &&
+            f.alive &&
+            !f.spectating &&
+            !f.embeddedReplay &&
+            !f.shop &&
+            f.gamePhase === 'live' &&
+            f.detectedAgent === killer &&
+            f.ts + (shooter.leadMs || 0) <= until &&
+            Math.abs(f.ts + (shooter.leadMs || 0) - ts) < 850 &&
+            f.shooting &&
+            (f.enemyInSight || f.ammoSpent > 0 || f.killBanner),
+        ))
+    )
+      continue;
     const weapons = new Set(list.flatMap(v => [...v.weapons]));
     const weapon =
       weapons.size === 1
@@ -219,6 +254,7 @@ export function sharedFeed(players, until, order, windowMs = 15500, finish = fal
       weapon,
       views: list.length,
       roster,
+      ...(restored ? { revivedAt: restored.at, revivedRoom: restored.room } : {}),
       roomId: shooter?.roomId || null,
       name: shooter?.uname || null,
     });
@@ -248,13 +284,15 @@ function markTrades(events) {
 // the same killer and victim can help locate a duel. Still require direct
 // on-screen evidence by that uniquely identified shooter. This never
 // manufactures a personal kill or a clip.
-export function witnessedDuels(players, start, horizon) {
+export function witnessedDuels(players, start, horizon, currentId = null) {
   if (players.length < 2) return new Map();
   const through = start + horizon;
-  const hits = sharedFeed(players, through, null, horizon);
+  // Keep brief confirmation on air without switching to a past kill.
+  const hits = sharedFeed(players, through, null, horizon + (currentId == null ? 0 : 390));
   const found = new Map();
   for (const hit of hits) {
     if (hit.views < 2 || !hit.roomId || found.has(hit.roomId)) continue;
+    if (hit.ts < start && (hit.roomId !== currentId || hit.views < 3)) continue;
     const s = players.find(p => p.roomId === hit.roomId);
     if (
       !s ||
