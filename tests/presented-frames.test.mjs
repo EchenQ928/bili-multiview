@@ -96,3 +96,75 @@ test('WebKit 的预计显示时间跨时钟域时用本页收到该解码帧的�
   assert.equal(clock.position(p, 18700), null);
   close();
 });
+
+function returningCamera() {
+  const p = source();
+  p.video.currentTime = 44.406;
+  p.video.buffered = { length: 1, start: () => 28.011, end: () => 52.117 };
+  return p;
+}
+
+test('切回后台机位时排除上次离场前的帧，下一帧仍能立即校时', () => {
+  const p = returningCamera(),
+    frames = new PresentedFrames(() => p.video.at);
+  const close = frames.watch(p);
+  p.video.frame(58347, 18.099, -1641769564);
+  assert.equal(frames.position(p, 58348), null);
+  p.video.frame(58364, 44.391, -1641743260);
+  const expected = { relayId: 8, mediaMs: 46391 };
+  assert.deepEqual(frames.position(p, 58365), expected);
+  close();
+});
+
+test('不要以播放头代替真实画面，普通解码滞后和后续停滞仍可测量', () => {
+  const p = returningCamera(),
+    frames = new PresentedFrames(() => p.video.at);
+  const close = frames.watch(p);
+  p.video.frame(58347, 43.63);
+  assert.equal(frames.position(p, 58348).mediaMs, 45630);
+  p.video.currentTime = 46.21;
+  p.video.frame(60150, 44.0);
+  assert.equal(frames.position(p, 60151).mediaMs, 46000);
+  close();
+});
+
+test('定位和更换中继时已发出的旧帧请求不能替新来源作证', () => {
+  const p = returningCamera(),
+    frames = new PresentedFrames(() => p.video.at);
+  const close = frames.watch(p);
+  p.video.frame(10, 44.391);
+  p.video.seekingHandler();
+  p.video.currentTime = 32.102;
+  p.video.frame(14, 44.399);
+  assert.equal(frames.position(p, 15), null);
+  p.video.frame(27, 32.095);
+  assert.equal(frames.position(p, 30).mediaMs, 34095);
+  p.meta.relayId = 11;
+  p.video.frame(33, 32.118);
+  assert.equal(frames.position(p, 34), null);
+  p.video.frame(43, 32.135);
+  assert.deepEqual(frames.position(p, 44), { relayId: 11, mediaMs: 34135 });
+  p.serial++;
+  p.video.frame(49, 32.149);
+  assert.equal(frames.position(p, 50), null);
+  p.video.frame(65, 32.167);
+  assert.equal(frames.position(p, 66).mediaMs, 34167);
+  close();
+});
+
+test('尚在缓存内的上一次机位也不能代替刚切入的画面，片首零秒仍有效', () => {
+  const p = returningCamera(),
+    frames = new PresentedFrames(() => p.video.at);
+  const close = frames.watch(p);
+  p.video.frame(60, 38.301);
+  assert.equal(frames.position(p, 62), null);
+  p.video.frame(78, 44.362);
+  assert.equal(frames.position(p, 79).mediaMs, 46362);
+  close();
+  p.video.currentTime = 0.015;
+  p.video.buffered = { length: 1, start: () => 0, end: () => 3 };
+  const stop = frames.watch(p);
+  p.video.frame(82, 0);
+  assert.equal(frames.position(p, 83).mediaMs, 2000);
+  stop();
+});

@@ -19,7 +19,6 @@ let desk;
 const viewer = createViewer({ pool, chat, createDesk: port => (desk = new DirectorHub(port, pool)) });
 const base = await viewer.listen(0);
 const args = [
-  '--disable-frame-rate-limit',
   '--disable-renderer-backgrounding',
   '--disable-background-timer-throttling',
   '--disable-backgrounding-occluded-windows',
@@ -75,6 +74,51 @@ const message = (roomId, text) => {
   for (const ws of channel)
     ws.send(JSON.stringify({ type: 'danmaku', ts: Date.now() - 7900, roomId, user: '观众', text }));
 };
+
+// Run with the browser's normal frame pacing. In headless Chromium the
+// media clock and totalVideoFrames can advance even at 4–8 callbacks/s.
+// Measure only the program, including the wait across every camera cut.
+function measureProgram(video) {
+  const root = video.closest('.picture');
+  const start = performance.now();
+  const bins = new Uint32Array(1001);
+  let active,
+    request,
+    frames = 0,
+    last = start,
+    longest = 0;
+  const follow = () => {
+    const next = root.querySelector('.program video');
+    if (active === next) return;
+    active?.cancelVideoFrameCallback(request);
+    active = next;
+    if (!next) return;
+    const frame = () => {
+      if (active !== next) return;
+      const now = performance.now();
+      const elapsed = Math.round(now - last);
+      bins[Math.min(1000, elapsed)]++;
+      longest = Math.max(longest, elapsed);
+      frames++;
+      last = now;
+      request = next.requestVideoFrameCallback(frame);
+    };
+    request = next.requestVideoFrameCallback(frame);
+  };
+  const observer = new MutationObserver(follow);
+  observer.observe(root, { subtree: true, attributeFilter: ['class'], childList: true });
+  follow();
+  return () => {
+    observer.disconnect();
+    active?.cancelVideoFrameCallback(request);
+    const end = performance.now();
+    const fps = Math.round((100000 * frames) / (end - start)) / 100;
+    let total = 0;
+    const p95 = bins.findIndex(count => (total += count) >= frames * 0.95);
+    return { frames, fps, p95, longest: Math.max(longest, Math.round(end - last)) };
+  };
+}
+
 try {
   await page.route('**/api/tournament/s4', fake({ allMembers, stale: false }));
   await page.route('**/api/tournament/s4/schedule', fake(schedule));
@@ -102,6 +146,7 @@ try {
     '同一源重复连接',
   );
   if (seconds) {
+    const program = await player.evaluateHandle(measureProgram);
     const deadline = performance.now() + seconds * 1000;
     let last = 0,
       cycles = 0;
@@ -127,6 +172,13 @@ try {
       }
       if (cycles % 2 === 0) await page.keyboard.press(String(cycles % 4 ? size + 1 : 1));
     }
+    const cadence = await program.evaluate(stop => stop());
+    await program.dispose();
+    console.log('program cadence', JSON.stringify(cadence));
+    // The test patterns run at 24 or 30 fps. Surface freezes even if
+    // decode counters, connection heartbeats and audio all look healthy.
+    assert.ok(cadence.fps >= 16 && cadence.p95 < 100, '主画面呈现频率过低');
+    assert.ok(cadence.longest < 1000, '主画面连续一秒未呈现新帧');
     assert.equal(pool.relays.size, 2 * size + 2);
     assert.ok(
       [...counts.values()].every(n => n === 1),

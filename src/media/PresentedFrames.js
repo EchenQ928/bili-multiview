@@ -4,6 +4,22 @@
 const visible = video =>
   !globalThis.document?.hidden && !video.paused && !video.seeking && video.readyState >= 2;
 
+// WebKit can answer the first request after a cut with the last frame
+// queued when the tile left the screen. The playhead can meanwhile be in
+// a different buffered range. Take a lower bound only on entry, never
+// follow the moving playhead: genuine decoder lag must stay measurable.
+function entryFloor(video) {
+  const time = video.currentTime;
+  const ranges = video.buffered;
+  if (Number.isFinite(time) && ranges) {
+    for (let i = ranges.length - 1; i >= 0; i--) {
+      const start = ranges.start(i);
+      if (start <= time && time <= ranges.end(i)) return Math.max(start - 0.15, time - 1);
+    }
+  }
+  return -Infinity;
+}
+
 export class PresentedFrames {
   constructor(clock = () => performance.now()) {
     this.clock = clock;
@@ -17,10 +33,30 @@ export class PresentedFrames {
     const clear = () => {
       scope.latest = scope.previous = null;
     };
+    let floor = null;
+    let serial = player.serial,
+      relay = player.meta?.relayId,
+      dts = player.meta?.firstDts;
+    let invalidated = false;
+    const seeking = () => {
+      invalidated = true;
+      clear();
+    };
     const frame = (_time, meta) => {
       if (this.scope !== scope) return;
       const clock = player.meta;
-      if (clock && visible(video) && Number.isFinite(meta.mediaTime)) {
+      // A callback requested before a seek or source replacement must
+      // never acquire the new clock merely because it ran after the change.
+      const current =
+        !invalidated &&
+        serial === player.serial &&
+        relay === clock?.relayId &&
+        dts === clock?.firstDts &&
+        visible(video);
+      if (!current) floor = null;
+      else floor ??= entryFloor(video);
+      const valid = current && Number.isFinite(meta.mediaTime) && meta.mediaTime >= floor;
+      if (clock && valid) {
         const { firstDts, relayId } = clock;
         const mediaMs = Math.round(firstDts + meta.mediaTime * 1000);
         // Some WebKit builds report expectedDisplayTime in another epoch
@@ -36,13 +72,17 @@ export class PresentedFrames {
           scope.latest = { due, mediaMs, relayId, serial: player.serial, firstDts };
         } else clear();
       } else clear();
+      invalidated = false;
+      serial = player.serial;
+      relay = clock?.relayId;
+      dts = clock?.firstDts;
       callback = video.requestVideoFrameCallback(frame);
     };
-    video.addEventListener('seeking', clear);
+    video.addEventListener('seeking', seeking);
     callback = video.requestVideoFrameCallback(frame);
     return () => {
       if (this.scope === scope) this.scope = null;
-      video.removeEventListener('seeking', clear);
+      video.removeEventListener('seeking', seeking);
       video.cancelVideoFrameCallback?.(callback);
     };
   }

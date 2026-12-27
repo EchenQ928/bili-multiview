@@ -1,4 +1,5 @@
 import { bufferedWindow, changeRate, clockOrigin, playbackPlan } from './clock.js';
+import { observeCutClock, rememberCutSeek } from './cutClock.js';
 import { audioEngine } from '../audio/AudioEngine.js';
 
 export class StreamController {
@@ -72,6 +73,7 @@ export class StreamController {
     v.playbackRate = 1;
     this.primed = false;
     this.locked = false;
+    this.cutClock = null;
     this.playing = false;
     this.baseDelay = null;
     this.fpsSample = null;
@@ -287,6 +289,7 @@ export class StreamController {
     if (now - this.lastPacket > 9000) return this.recover('画面停止更新');
     const origin = clockOrigin(this.meta, entry);
     const locked = Boolean(origin && ['clock', 'audio', 'hud'].includes(entry?.syncSource));
+    observeCutClock(this, entry, locked ? origin : null, now);
     const baseDelay = targetLag - (entry?.leadMs || 0) / 1000;
     const changed = this.baseDelay != null && Math.abs(baseDelay - this.baseDelay) > 0.5;
     if (changed) this.primed = false;
@@ -330,6 +333,7 @@ export class StreamController {
     v.preservesPitch = true;
     if (plan.seek != null && !v.seeking) {
       v.currentTime = plan.seek;
+      if (this.primed) rememberCutSeek(this, plan.seek, now);
       this.lastCorrection = now;
       this.skewSince = 0;
       this.lastWait = now;
