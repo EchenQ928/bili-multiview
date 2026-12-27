@@ -70,6 +70,27 @@ def read_clock(hp, middle, dy=0):
     return total, strength
 
 
+def decimal_seconds(hp, middle, dy=0):
+    """The live clock changes from M:SS to SS.hh late in the round."""
+    # Look for the decimal point before matching four more digits.
+    dot = hp[37 + dy : 42 + dy, middle - 3 : middle + 2]
+    if dot.size == 0 or np.count_nonzero(dot > 22) < 2:
+        return None, 0.0
+    digits = []
+    for dx in (-21, -9, 8, 20):
+        x = middle + dx
+        glyph = hp[20 + dy : 43 + dy, x - 7 : x + 7]
+        value, strength, gap = rank(glyph, CLOCK)
+        # Require both fractional digits to be visible. Only the whole
+        # seconds enter the clock, so a tie in the hundredths is harmless.
+        if strength < 0.63 or (len(digits) < 2 and gap < 0.045):
+            return None, 0.0
+        if not digits and value > 1:
+            return None, 0.0
+        digits.append((value, strength))
+    return 10 * digits[0][0] + digits[1][0], min(d[1] for d in digits)
+
+
 def read_score(hp, center, dy=0):
     one, left, right = [
         rank(hp[22 + dy : 44 + dy, x - 7 : x + 7], SCORE) for x in (center, center - 5, center + 5)
@@ -92,6 +113,8 @@ def measure(area, width, dy=0):
     home, h = read_score(hp, middle - 92, dy)
     away, a = read_score(hp, middle + 92, dy)
     scores = None if home is None or away is None else [home, away]
+    if clock is None and scores is not None:
+        clock, confidence = decimal_seconds(hp, middle, dy)
     return clock, scores, confidence + min(a, h)
 
 

@@ -89,9 +89,34 @@ class Notices:
         self.last_progress = None
         self.advances = 0
         self.last_spike = 0
-        self.spike_since = 0
+        self.spike_since = None
+        self.last_icon = 0
 
-    def read(self, frame, now):
+    def _planted(self, now, spike, key, clock):
+        # A weak icon during a flash can only sustain an established plant.
+        # It never starts a new plant or advances the strong evidence deadline.
+        if key in ("clutch", "won", "buy", "shop", "plantSelf", "plantAlly"):
+            self.spike_since = None
+            return False
+        if not 0 <= now - self.last_icon <= 700:
+            self.spike_since = None
+        if spike > 0.54 or key == "planted":
+            if self.spike_since is None:
+                self.spike_since = now
+            self.last_spike = self.last_icon = now
+        elif self.spike_since is not None:
+            if (
+                clock is None
+                and spike >= 0.38
+                and self.last_spike - self.spike_since >= 220
+                and now - self.last_spike <= 2600
+            ):
+                self.last_icon = now
+            elif now - self.last_spike > 700:
+                self.spike_since = None
+        return self.spike_since is not None
+
+    def read(self, frame, now, clock=None):
         scores = recognition(frame)
         spike = scores.pop("spike")
         name = max(scores, key=scores.get)
@@ -111,15 +136,7 @@ class Notices:
         if spike > 0.54 and not match and self.key in ("plantSelf", "plantAlly"):
             self.key = None
         key = self.key
-        if spike > 0.54 or key == "planted":
-            self.last_spike = now
-            self.spike_since = self.spike_since or now
-        if (
-            key in ("clutch", "won", "buy", "shop", "plantSelf", "plantAlly")
-            or now - self.last_spike > 700
-        ):
-            self.spike_since = 0
-        is_planted = bool(self.spike_since)
+        is_planted = self._planted(now, spike, key, clock)
         bar = progress(frame) if is_planted or key in ("plantSelf", "plantAlly") else None
         # A defuse requires the spike and a rising, correctly colored bar.
         if bar is None:

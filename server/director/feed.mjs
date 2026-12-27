@@ -72,11 +72,105 @@ function observe(s, opponent, until, start, finish) {
   });
 }
 
+// A covered victim portrait can read as two different agents on two
+// cameras. A second kill in the same burst still has to explain an extra
+// feed row, a personal kill marker, or a change in the surviving lineup.
+function separateRow(hit, events, players, until, finish) {
+  if (hit.views !== 2 || hit.roster) return true;
+  const other = events.find(
+    e =>
+      e.team === hit.team &&
+      e.killer === hit.killer &&
+      e.victim !== hit.victim &&
+      e.views >= 4 &&
+      Math.abs(hit.ts - e.ts) <= 750,
+  );
+  if (!other) return true;
+  const first = Math.min(hit.ts, other.ts) - 450;
+  const last = Math.min(until, Math.max(hit.ts, other.ts) + 1700);
+  for (const s of players) {
+    if (s.differentMatch || s.isCoach || s.isOb || s.repeatOf) continue;
+    const ally = s.team === hit.team;
+    for (let i = s.frames.length - 1; i >= 0; i--) {
+      const f = s.frames[i],
+        at = f.ts + (s.leadMs || 0);
+      if (at < first) break;
+      if (
+        at > last ||
+        !f.hudVisible ||
+        f.embeddedReplay ||
+        f.shop ||
+        (f.gamePhase !== 'live' && !(finish && f.gamePhase === 'post_round'))
+      )
+        continue;
+      if (
+        ally &&
+        f.killBanner &&
+        f.alive &&
+        !f.spectating &&
+        f.detectedAgent === hit.killer &&
+        f.killDetails?.some(k => k.victim === hit.victim)
+      )
+        return true;
+      if (f.feedFresh === false || !(f.feed?.length >= 2)) continue;
+      const a = f.feed.find(v => v.ally === ally && v.killer === hit.killer && v.victim === hit.victim);
+      if (
+        a &&
+        f.feed.some(
+          v =>
+            v.ally === ally &&
+            v.killer === hit.killer &&
+            v.victim === other.victim &&
+            (a.row == null || v.row !== a.row),
+        )
+      )
+        return true;
+    }
+  }
+  return false;
+}
+
+// One camera can identify its own agent a frame later than the other
+// players read the feed. Only a named, personal receipt can fill that gap.
+// Do not scan beyond the caller's horizon or over a conflicting identity.
+function ownsShot(s, ts, until, killer, victim) {
+  const lead = s.leadMs || 0;
+  let receipt = false,
+    conflict = false;
+  for (let i = s.frames.length - 1; i >= 0; i--) {
+    const f = s.frames[i],
+      at = f.ts + lead;
+    if (at > until || at > ts + 700) continue;
+    if (at <= ts - 1350) break;
+    if (
+      !f.hudVisible ||
+      f.spectating ||
+      f.embeddedReplay ||
+      f.shop ||
+      f.alive === false ||
+      f.gamePhase !== 'live'
+    )
+      continue;
+    const known = f.detectedAgent && f.detectedAgentConf >= 0.41;
+    if (at <= ts) return known ? f.detectedAgent === killer : receipt && !conflict;
+    if (known && f.detectedAgent !== killer) conflict = true;
+    if (
+      f.alive &&
+      f.detectedAgent === killer &&
+      f.detectedAgentConf >= 0.45 &&
+      f.killBanner &&
+      f.killDetails?.some(k => k.killer === killer && k.victim === victim)
+    )
+      receipt = true;
+  }
+  return receipt && !conflict;
+}
+
 export function sharedFeed(players, until, order, windowMs = 15500, finish = false) {
   const teams = order?.length ? order : [...new Set(players.map(p => p.team))];
   const votes = [];
   for (const s of players) {
-    if (s.differentMatch || s.isCoach || s.isOb) continue;
+    if (s.differentMatch || s.isCoach || s.isOb || s.repeatOf) continue;
     const opponent = teams.find(id => id !== s.team) || null;
     votes.push(...observe(s, opponent, until, until - windowMs, finish));
   }
@@ -100,19 +194,15 @@ export function sharedFeed(players, until, order, windowMs = 15500, finish = fal
     const roster = list.some(v => v.removed);
     if (list.length < 2 && !(roster && list[0].repeat)) continue;
     const ts = Math.min(...list.map(v => v.ts));
-    const shooters = players.filter(s => {
-      if (s.team !== team || s.isCoach || s.isOb || s.differentMatch) return false;
-      const frame = s.frames.findLast(
-        f =>
-          f.ts + (s.leadMs || 0) <= ts &&
-          f.ts + (s.leadMs || 0) > ts - 1350 &&
-          f.hudVisible &&
-          !f.spectating &&
-          f.alive !== false &&
-          f.gamePhase === 'live',
-      );
-      return frame?.detectedAgent === killer && frame.detectedAgentConf >= 0.41;
-    });
+    const shooters = players.filter(
+      s =>
+        s.team === team &&
+        !s.isCoach &&
+        !s.isOb &&
+        !s.differentMatch &&
+        !s.repeatOf &&
+        ownsShot(s, ts, until, killer, victim),
+    );
     const shooter = shooters.length === 1 ? shooters[0] : null;
     const weapons = new Set(list.flatMap(v => [...v.weapons]));
     const weapon =
@@ -133,7 +223,9 @@ export function sharedFeed(players, until, order, windowMs = 15500, finish = fal
       name: shooter?.uname || null,
     });
   }
-  return markTrades(events);
+  return markTrades(
+    events.length < 2 ? events : events.filter(e => separateRow(e, events, players, until, finish)),
+  );
 }
 
 function markTrades(events) {
@@ -173,6 +265,8 @@ export function witnessedDuels(players, start, horizon) {
           ts >= hit.ts - 1200 &&
           ts <= hit.ts + 400 &&
           f.hudVisible &&
+          !f.embeddedReplay &&
+          !f.shop &&
           f.gamePhase === 'live' &&
           f.alive &&
           !f.spectating &&

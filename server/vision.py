@@ -1,4 +1,4 @@
-from collections import Counter, deque
+from collections import deque
 
 import cv2
 import numpy as np
@@ -7,6 +7,7 @@ from contact import Crosshair
 from embedded_replay import controls, excluded
 from hud_agents import ABILITY_SLOTS, ReferenceCatalog
 from hud_events import KillEvidence, read_feed
+from hud_identity import AgentIdentity, MapOpening
 from hud_layout import Layout
 from hud_match import Headcount, vitals
 from hud_signals import Notices
@@ -58,7 +59,8 @@ class ValorantHudAnalyzer:
         self.scores = None
         self.last_score_ts = 0
         self.audio_peak = False
-        self.agent_candidates = {}
+        self.identity = AgentIdentity()
+        self.opening = MapOpening()
         self.shop = False
         self.references = REFERENCES.current
         self.headcount = Headcount(self.references.portraits)
@@ -77,18 +79,15 @@ class ValorantHudAnalyzer:
         self.carrier_at = 0
 
         # Agent identity is shared across rounds and reset on roster changes.
-        self.last_self_agent_ts = 0
         self.ally_agents = []
         self.enemy_agents = []
-        self.self_agent_votes = Counter()
-        self.detected_agent = None
-        self.detected_agent_conf = 0.0
 
         # Audio RMS
         self.audio_rms_smooth = 0.01
 
     def analyze_clock_and_phase(self, bgr_1280, now_ms, clock_sec, scores):
-        messages = self.notices.read(bgr_1280, now_ms)
+        messages = self.notices.read(bgr_1280, now_ms, clock_sec)
+        raw_score = scores
         spike_planted = messages["spikePlanted"]
         banner = messages["notice"]
         clock_text = None
@@ -136,6 +135,16 @@ class ValorantHudAnalyzer:
             self.dead_this_round = False
             self.no_hp_streak = 0
 
+        change = self.opening.observe(now_ms, raw_score, clock_sec, phase)
+        if change == "recheck":
+            self.identity.recheck(now_ms)
+        elif change == "opening":
+            # Relearn who plays which agent even if the same five agents
+            # were picked again. Retain this source's geometry and timing.
+            self.identity.clear()
+            self.headcount = Headcount(self.headcount.library)
+            self.ally_agents = []
+            self.enemy_agents = []
         self.last_phase = phase
         return {
             "scoreboard": scores,
@@ -152,9 +161,7 @@ class ValorantHudAnalyzer:
         self.headcount.observe(frame, now_ms, self.last_phase)
         own, other = self.headcount.known
         if len(own) == 5 and self.ally_agents and len(set(own) - set(self.ally_agents)) >= 2:
-            self.self_agent_votes.clear()
-            self.detected_agent = None
-            self.agent_candidates.clear()
+            self.identity.clear()
         self.ally_agents = list(own)
         self.enemy_agents = list(other)
 
@@ -172,21 +179,19 @@ class ValorantHudAnalyzer:
             self.shop
             or not self.hud_ok
             or self.last_phase == "unknown"
-            or (not safe_phase and self.detected_agent)
+            or (not safe_phase and self.identity.name and not self.identity.checking(now_ms))
         ):
             return
         # Only initialize in mid-round if a live, local ability bar is visible.
         if not safe_phase and (self.no_hp_streak or self.dead_this_round or not self.last_hp):
             return
-        interval = (
-            20000 if (self.detected_agent and self.self_agent_votes[self.detected_agent] >= 3) else 3500
-        )
-        if now_ms - self.last_self_agent_ts < interval:
+        if not self.identity.due(now_ms):
             return
-        self.last_self_agent_ts = now_ms
 
         candidates = (
-            self.ally_agents if len(self.ally_agents) >= 3 else list(self.references.agents.keys())
+            self.ally_agents
+            if len(self.ally_agents) >= 3 and not self.identity.checking(now_ms)
+            else list(self.references.agents.keys())
         )
         bar = bgr_1280[642:698, 490:795]
         gray = cv2.cvtColor(bar, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
@@ -231,12 +236,7 @@ class ValorantHudAnalyzer:
             and best_score >= (0.35 if safe_phase else 0.42)
             and (best_score >= 0.47 or best_score - max(0, second_score) >= 0.048)
         ):
-            self.agent_candidates = dict(sorted(scores.items(), key=lambda x: -x[1])[:3])
-            weight = 2 if (best_score - max(second_score, 0.0)) >= 0.10 else 1
-            self.self_agent_votes[best_name] += weight
-            top_name, top_votes = self.self_agent_votes.most_common(1)[0]
-            self.detected_agent = top_name
-            self.detected_agent_conf = round(float(best_score), 2)
+            self.identity.accept(now_ms, best_name, best_score, second_score, scores)
 
     # --- 4. Alive / Damage Detection ---
     def analyze_alive(self, bgr_1280: np.ndarray, game_phase: str, now, hp, allies):
@@ -289,12 +289,12 @@ class ValorantHudAnalyzer:
             self.no_hp_streak += 1
         # Revives, flashes and missing top-bar portraits are distinct. A
         # single disappearing HUD region cannot kill a player for a round.
-        identified = self.detected_agent and self.detected_agent_conf >= 0.42
-        missing = identified and allies and self.detected_agent not in allies
+        identified = self.identity.name and self.identity.confidence >= 0.42
+        missing = identified and allies and self.identity.name not in allies
         self.absent_frames = self.absent_frames + 1 if missing else 0
         if self.no_hp_streak >= 4 and self.absent_frames >= 2 and game_phase == "live":
             self.dead_this_round = True
-        back = self.dead_this_round and identified and hp and allies and self.detected_agent in allies
+        back = self.dead_this_round and identified and hp and allies and self.identity.name in allies
         self.recovery_frames = self.recovery_frames + 1 if back else 0
         if self.recovery_frames >= 4:
             self.dead_this_round = False
@@ -310,18 +310,18 @@ class ValorantHudAnalyzer:
         planted = info and info.get("spikePlanted")
         active = alive and self.hud_ok and not self.shop and not self.is_ob
         if active and not planted:
-            if self.detected_agent and (
-                carrier == self.detected_agent
+            if self.identity.name and (
+                carrier == self.identity.name
                 or (not carrier and notice in ("plantSelf", "plantPrompt", "carrying"))
             ):
-                spike = self.spike_marker.read(area, self.detected_agent, now)
+                spike = self.spike_marker.read(area, self.identity.name, now)
             elif not carrier and notice == "carrierDown":
                 spike = self.spike_marker.read(area, "dropped", now)
         mm, floor = self.references.radar.scan(
             area,
             self.ally_agents,
             self.enemy_agents,
-            self.detected_agent,
+            self.identity.name,
             alive and not self.is_ob,
             self.last_phase == "live" and not self.shop,
             self.marker,
@@ -569,6 +569,7 @@ class ValorantHudAnalyzer:
         )
         readable = (game_phase == "live" or finishing) and self.hud_ok and not self.shop
         fresh = readable and (now_ms - self.last_feed >= 500 or bool(event.get("selfKillByFeed")))
+        previous = self.feed if 0 < now_ms - self.last_feed <= 1200 else ()
         if not readable:
             self.feed = []
         elif fresh:
@@ -577,7 +578,14 @@ class ValorantHudAnalyzer:
             )
             self.last_feed = now_ms
         if event.get("selfKillByFeed"):
-            event = self.evidence.verify(event, self.feed, self.detected_agent, now_ms)
+            event = self.evidence.verify(
+                event,
+                self.feed,
+                self.identity.name,
+                now_ms,
+                previous,
+                shooting=shooting and self.identity.confidence >= 0.45,
+            )
         objective = None
         if active and clk["notice"] == "plantSelf" and clk["objectiveConfirmed"]:
             objective = "plant"
@@ -598,7 +606,7 @@ class ValorantHudAnalyzer:
             **event,
             "objective": objective,
             "spikeCarrier": carrier,
-            "carryingSpike": bool(carrier and alive and carrier == self.detected_agent),
+            "carryingSpike": bool(carrier and alive and carrier == self.identity.name),
             "zone": zone,
             "aliveAllies": ours,
             "aliveEnemies": theirs,
@@ -609,7 +617,7 @@ class ValorantHudAnalyzer:
             "hudVisible": self.hud_ok,
             "feed": self.feed,
             "feedFresh": fresh,
-            "agentCandidates": self.agent_candidates,
+            "agentCandidates": self.identity.candidates,
             "ts": now_ms,
             "clockSec": clk["clockSec"],
             "clockText": clk["clockText"],
@@ -618,8 +626,8 @@ class ValorantHudAnalyzer:
             "alive": alive,
             "spectating": self.spectating,
             "observedAgent": self.observed_agent,
-            "detectedAgent": self.detected_agent,
-            "detectedAgentConf": self.detected_agent_conf,
+            "detectedAgent": self.identity.name,
+            "detectedAgentConf": self.identity.confidence,
             "allyAgents": self.ally_agents,
             "enemyAgents": self.enemy_agents,
             "takingDamage": taking_damage,
