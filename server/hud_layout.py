@@ -1,4 +1,4 @@
-"""Read the central HUD and compensate for horizontally stretched streams."""
+"""Read the central HUD and normalize geometry independently per source."""
 
 import base64
 import json
@@ -58,11 +58,11 @@ def rank(roi, templates):
     return n, best, best - second
 
 
-def read_clock(hp, middle):
+def read_clock(hp, middle, dy=0):
     values = []
     for dx, maximum in [(-15, 2), (2, 6), (14, 10)]:
         x = middle + dx
-        values.append(rank(hp[20:42, x - 7 : x + 7], CLOCK[:maximum]))
+        values.append(rank(hp[20 + dy : 42 + dy, x - 7 : x + 7], CLOCK[:maximum]))
     total = 60 * values[0][0] + 10 * values[1][0] + values[2][0]
     strength = min(v[1] for v in values)
     if total > 105 or strength < 0.53 or min(v[2] for v in values) < 0.032:
@@ -70,8 +70,10 @@ def read_clock(hp, middle):
     return total, strength
 
 
-def read_score(hp, center):
-    one, left, right = [rank(hp[22:44, x - 7 : x + 7], SCORE) for x in (center, center - 5, center + 5)]
+def read_score(hp, center, dy=0):
+    one, left, right = [
+        rank(hp[22 + dy : 44 + dy, x - 7 : x + 7], SCORE) for x in (center, center - 5, center + 5)
+    ]
     if min(left[1], right[1]) > one[1] - 0.055 and left[0] in (1, 2, 3):
         value, score, gap = left[0] * 10 + right[0], min(left[1], right[1]), min(left[2], right[2])
     else:
@@ -81,26 +83,118 @@ def read_score(hp, center):
     return value, score
 
 
-def measure(area, width):
+def measure(area, width, dy=0):
     if width != 1280:
         area = cv2.resize(area, (round(400 * width / 2560) * 2, 56), interpolation=cv2.INTER_AREA)
     hp = contrast(area)
     middle = hp.shape[1] // 2
-    clock, confidence = read_clock(hp, middle)
-    home, h = read_score(hp, middle - 92)
-    away, a = read_score(hp, middle + 92)
+    clock, confidence = read_clock(hp, middle, dy)
+    home, h = read_score(hp, middle - 92, dy)
+    away, a = read_score(hp, middle + 92, dy)
     scores = None if home is None or away is None else [home, away]
     return clock, scores, confidence + min(a, h)
 
 
+# A shift is expressed in source pixels after removing announcement strips.
+# Positive coordinates mean that the source HUD is right/below its normal position.
+WIDTHS = (1280, 1048, 960, 1152, 900)
+ORIGIN = (0, 0)
+LIMIT = 12
+
+
+def normalize(frame, offset):
+    if offset == ORIGIN:
+        return frame
+    x, y = offset
+    crop = frame[max(y, 0) : 720 + min(y, 0), max(x, 0) : 1280 + min(x, 0)]
+    return cv2.copyMakeBorder(crop, max(-y, 0), max(y, 0), max(-x, 0), max(x, 0), cv2.BORDER_CONSTANT)
+
+
+def score_anchor(hp, center):
+    # A two-digit score places the strongest glyph five pixels either side.
+    radius = LIMIT + 5
+    area = hp[24 - LIMIT : 42 + LIMIT, center - 5 - radius : center + 5 + radius]
+    strength, (x, y) = max(
+        cv2.minMaxLoc(cv2.matchTemplate(area, digit, cv2.TM_CCOEFF_NORMED))[1::2] for digit in SCORE
+    )
+    return strength, x - radius, y - LIMIT
+
+
+def packed_faces(frame, width, x, y, portraits):
+    if portraits is None:
+        return False
+    gray = cv2.cvtColor(frame[18 + y : 49 + y], cv2.COLOR_BGR2GRAY)
+    if width != 1280:
+        gray = cv2.resize(gray, (width, 31), interpolation=cv2.INTER_AREA)
+    # Match only the four innermost portrait slots. Never advance the roster
+    # vote on a trial crop. A planted spike can hide the clock indefinitely.
+    aligned = np.zeros((49, 1280), np.uint8)
+    left = (1280 - width) // 2 - x
+    aligned[18:, 260:1020] = gray[:, 260 - left : 1020 - left]
+    return (
+        sum(
+            bool(portraits.portrait(aligned, side, center))
+            for side, center in ((0, 486), (1, 794), (0, 442), (1, 838))
+        )
+        >= 2
+    )
+
+
+def locate(frame, width, portraits):
+    region = frame[:64, 440:840]
+    if width != 1280:
+        region = cv2.resize(region, (round(400 * width / 2560) * 2, 64), interpolation=cv2.INTER_AREA)
+    hp = contrast(region)
+    middle = hp.shape[1] // 2
+    a, ax, ay = score_anchor(hp, middle - 92)
+    if a < 0.61:
+        return None
+    b, bx, by = score_anchor(hp, middle + 92)
+    if b < 0.61 or abs(ay - by) > 2:
+        return None
+    y = round((ay + by) / 2)
+    candidates = set()
+    for left in (ax, ax - 5, ax + 5):
+        for right in (bx, bx - 5, bx + 5):
+            if abs(left - right) <= 2:
+                candidates.add(round((left + right) / 2))
+    # Reject isolated glyphs and ambiguous single vs double digit alignments.
+    valid = []
+    for x in sorted(candidates):
+        dx = round(x * 1280 / width)
+        if abs(dx) > LIMIT:
+            continue
+        home, h = read_score(hp, middle + x - 92, y)
+        away, v = read_score(hp, middle + x + 92, y)
+        if home is None or away is None or min(h, v) < 0.58:
+            continue
+        _, timer = read_clock(hp, middle + x, y)
+        if timer < 0.58 and not packed_faces(frame, width, x, y, portraits):
+            continue
+        valid.append((timer + min(h, v), (dx, y)))
+    valid.sort(reverse=True)
+    if not valid or (len(valid) > 1 and valid[0][0] - valid[1][0] < 0.10):
+        return None
+    dx, dy = valid[0][1]
+    return (0 if abs(dx) <= 1 else dx, 0 if abs(dy) <= 1 else dy)
+
+
 class Layout:
     def __init__(self):
+        self.reset()
+
+    def reset(self):
         self.width = 1280
+        self.clock_y = 0
         self.next_check = 0
         self.proposed = 0
-        self.lost = 0
         self.height = 720
         self.check_height = 0
+        self.offset = ORIGIN
+        self.pending = None
+        self.probe_at = 0
+        self.last_read = None
+        self.last_frame = None
 
     def lower_edge(self, frame, now):
         # Some broadcasts scale the entire game above a narrow black
@@ -118,32 +212,116 @@ class Layout:
                     break
         return self.height
 
-    def fit(self, frame, now):
-        height = self.lower_edge(frame, now)
-        if height < 720:
-            frame = cv2.resize(frame[:height], (1280, 720), interpolation=cv2.INTER_LINEAR)
-        region = frame[:56, 440:840]
-        clock, scores, strength = measure(region, self.width)
-        self.lost = self.lost + 1 if strength < 0.5 else 0
-        if now >= self.next_check and strength < 0.95:
-            self.next_check = now + (720 if self.lost else 3200)
+    def calibrate(self, frame, now, portraits, scored):
+        # A missing score pair is required to start the wider sweep.
+        # Keep the two-sample confirmation faster than idle probing.
+        self.probe_at = now + (1600 if scored else 1050)
+        if np.ptp(frame[:64, 440:840]) < 16:
+            self.pending = None
+            return False
+        # A horizontal shift may expose just one digit of each score (11:11
+        # becomes 1:1). Reposition a readable pair only with a valid clock.
+        widths = (self.width,) if scored else dict.fromkeys((self.width, *WIDTHS))
+        for width in widths:
+            offset = locate(frame, width, None if scored else portraits)
+            if offset is None:
+                continue
+            if (
+                width == self.width
+                and max(abs(a - b) for a, b in zip(self.offset, offset, strict=True)) <= 1
+            ):
+                break
+            if self.pending:
+                previous, candidate, at = self.pending
+                if (
+                    previous == width
+                    and 160 <= now - at <= 1800
+                    and max(abs(a - b) for a, b in zip(candidate, offset, strict=True)) <= 1
+                ):
+                    self.width, self.offset = width, offset
+                    self.clock_y = self.proposed = 0
+                    self.pending = None
+                    return True
+            self.pending = width, offset, now
+            self.probe_at = now + 160
+            return False
+        self.pending = None
+        return False
+
+    def read_center(self, region, now):
+        """Keep scale-only changes and small clock drift on their fast path."""
+        clock, scores, strength = measure(region, self.width, self.clock_y)
+        if (clock is not None and scores is not None) or now < self.next_check:
+            return clock, scores
+        if np.ptp(region) < 16:
+            return clock, scores
+        self.next_check = now + (720 if not strength else 3200)
+        if scores is not None or self.clock_y:
+            for dy in (0, -2, 2):
+                if dy == self.clock_y:
+                    continue
+                time, points, confidence = measure(region, self.width, dy)
+                if time is not None and points is not None and confidence > max(1.24, strength + 0.35):
+                    self.clock_y = dy
+                    return time, points
+
+        # A 4:3 feed may start on a spectator with just one survivor, no
+        # timer and no local ability bar. Two centered score pairs still
+        # identify its width. This does not move the game's origin.
+        if scores is None and not self.pending:
             best = (strength, self.width, clock, scores)
-            for width in (1280, 1048, 960, 1152, 900):
+            for width in WIDTHS:
                 if width == self.width:
                     continue
                 time, points, confidence = measure(region, width)
-                if confidence > best[0]:
+                if points is not None and confidence > best[0]:
                     best = (confidence, width, time, points)
-            _, width, time, points = best
-            # A single score or timer is insufficient to change the layout.
+            confidence, width, time, points = best
             if (
                 width != self.width
-                and best[0] > strength + 0.35
-                and (best[0] > 1.19 or (self.proposed == width and best[0] > 0.68))
+                and confidence > strength + 0.35
+                and (confidence > 1.19 or (self.proposed == width and confidence > 0.68))
             ):
                 self.width = width
+                self.clock_y = 0
                 clock, scores = time, points
             self.proposed = width
+        return clock, scores
+
+    def fit(self, frame, now, portraits=None):
+        if self.last_frame is not None and (now < self.last_frame or now - self.last_frame > 8000):
+            self.reset()
+        self.last_frame = now
+        height = self.lower_edge(frame, now)
+        if height < 720:
+            frame = cv2.resize(frame[:height], (1280, 720), interpolation=cv2.INTER_LINEAR)
+        source = frame
+        frame = normalize(source, self.offset)
+        clock, scores = self.read_center(frame[:56, 440:840], now)
+        if scores is not None:
+            self.last_read = now
+        if clock is not None and scores is not None:
+            self.pending = None
+        elif now >= self.probe_at:
+            changed = self.calibrate(source, now, portraits, scores is not None)
+            if (
+                not changed
+                and self.offset != ORIGIN
+                and self.last_read is not None
+                and now - self.last_read > 8000
+            ):
+                self.offset = ORIGIN
+                self.clock_y = 0
+                self.pending = None
+                changed = True
+            if changed:
+                frame = normalize(source, self.offset)
+                clock, scores, _ = measure(frame[:56, 440:840], self.width)
+                self.last_read = now
+                self.next_check = 0
+        return self.aligned(frame, clock, scores)
+
+    def aligned(self, frame, clock, scores):
         if self.width == 1280:
             return frame, frame[:316, :340], clock, scores
         # Centre-anchored: scoreboard, abilities, vitals. Edge-anchored:

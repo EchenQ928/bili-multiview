@@ -4,6 +4,8 @@
 
 **[下载启动包](https://github.com/EchenQ928/bili-multiview/releases/latest/download/bili-multiview.zip)**　·　[版本说明与校验文件](https://github.com/EchenQ928/bili-multiview/releases/latest)　·　[反馈问题](https://github.com/EchenQ928/bili-multiview/issues)
 
+上方「下载启动包」始终指向最新正式版。已下载过的用户可以退出旧版，重新下载并解压到新目录。
+
 ![观赛首页。左侧选比赛，右侧可更换两队教练，点击开始观赛](docs/preview.png)
 
 *界面示例使用模拟开播状态和备用队徽。*

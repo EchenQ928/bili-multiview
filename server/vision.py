@@ -417,7 +417,9 @@ class ValorantHudAnalyzer:
             # The game may have changed while the broadcaster was scrubbing.
             self.__init__(self.room_id, self.is_ob, self.is_coach)
         # 1. Exact Round Clock OCR + Match Phase
-        bgr_1280, self.map_area, clock, scoreboard = self.layout.fit(bgr_1280, now_ms)
+        bgr_1280, self.map_area, clock, scoreboard = self.layout.fit(
+            bgr_1280, now_ms, self.headcount.library
+        )
         clk = self.analyze_clock_and_phase(bgr_1280, now_ms, clock, scoreboard)
         game_phase = clk["gamePhase"]
 
@@ -517,6 +519,9 @@ class ValorantHudAnalyzer:
             factor = 1280 / self.layout.width
             target[0] = round(640 + (target[0] - 640) * factor)
             target[2] = round(target[2] * factor)
+        if target:
+            target[0] += self.layout.offset[0]
+            target[1] += self.layout.offset[1]
         if target and self.layout.height != 720:
             target[1] = round(target[1] * self.layout.height / 720)
             target[3] = round(target[3] * self.layout.height / 720)

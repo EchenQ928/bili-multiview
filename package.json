@@ -1,6 +1,6 @@
 {
   "name": "bili-multiview",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "无畏契约多视角观赛台 · 本地识图、自动切镜、教练语音与实时弹幕",
   "license": "MIT",

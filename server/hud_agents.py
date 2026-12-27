@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from hud_match import Portraits
+from hud_match import Portraits, ability_masks
 from radar import Minimap
 
 SERVER = Path(__file__).resolve().parent
@@ -43,13 +43,9 @@ def load_agents(root=ICONS, manifest=MANIFEST, previous=None):
         for slot, filename in spec.get("abilities", {}).items():
             if slot in record["ab24"]:
                 continue
-            icon = _image(root / "abilities" / filename, cv2.IMREAD_GRAYSCALE)
-            if icon is None:
-                continue
-            values = icon.astype(np.float32) / 255.0
-            for size in (24, 30):
-                scaled = cv2.resize(values, (size, size), interpolation=cv2.INTER_AREA)
-                record[f"ab{size}"][slot] = scaled - float(scaled.mean())
+            masks = ability_masks(_image(root / "abilities" / filename, cv2.IMREAD_UNCHANGED))
+            if masks is not None:
+                record["ab24"][slot], record["ab30"][slot] = masks
         records[spec["name"]] = record
     return records
 

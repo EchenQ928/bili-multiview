@@ -54,7 +54,9 @@ class AssetTests(unittest.TestCase):
             self.assertIn("test", first.radar.stamps)
             self.assertIn("test", first.portraits.spectator)
             self.assertEqual(empty.agents, {})
-            (root / "abilities" / "ability.png").write_bytes(data)
+            icon = np.full((32, 32, 4), 255, np.uint8)
+            icon[:12, :, 3] = 0
+            (root / "abilities" / "ability.png").write_bytes(cv2.imencode(".png", icon)[1].tobytes())
             self.assertTrue(source.refresh())
             self.assertTrue(source.complete)
             self.assertFalse(source.refresh())

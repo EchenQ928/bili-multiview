@@ -3,8 +3,30 @@
 from collections import deque
 
 import cv2
+import numpy as np
 
 from hud_layout import DIGITS, rank
+
+
+def ability_masks(icon):
+    """Read silhouettes from alpha when RGB is flat. Skip unusable masks."""
+    if icon is None or icon.dtype != np.uint8:
+        return None
+    if icon.ndim == 3:
+        if icon.shape[2] == 4 and np.min(icon[:, :, 3]) < 255:
+            icon = icon[:, :, 3]
+        else:
+            icon = cv2.cvtColor(icon, cv2.COLOR_BGR2GRAY)
+    # Match the reference scale used by the ability bar. A constant template
+    # makes TM_CCOEFF_NORMED report a perfect match on *every* player's bar.
+    base = cv2.resize(icon, (28, 28), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+    masks = []
+    for size in (24, 30):
+        mask = cv2.resize(base, (size, size), interpolation=cv2.INTER_AREA)
+        if mask.std() < 0.015:
+            return None
+        masks.append(mask - float(mask.mean()))
+    return tuple(masks)
 
 
 class Portraits:
