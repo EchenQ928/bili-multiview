@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   aiJiang,
+  aiJia,
   parseDouyinRoom,
   readDouyinRoom,
   openDouyinFlv,
@@ -369,6 +370,7 @@ test('慢请求只查一次，及时返回其他选手，后台完成后下次�
   const deferred = Promise.withResolvers();
   let calls = 0;
   const bridge = installAlternate(pool, {
+    identity: { ...aiJiang, backup: null },
     maxWait: 8,
     lookup: () => {
       calls++;
@@ -393,7 +395,8 @@ test('状态刷新合并并限频，明确区分未开播与无法确认，可�
   const source = roster();
   const bridge = installAlternate(pool, {
     now: () => at,
-    lookup: async () => {
+    lookup: async source => {
+      if (source === aiJia) return { state: 'offline' };
       calls++;
       if (calls === 1) throw Error('网络断开');
       if (calls === 2) return { state: 'offline' };
@@ -536,5 +539,180 @@ test('抖音公开拉流只跟随同一文件的 HTTPS 电信边缘重定向，�
       /暂不可用/,
     );
     assert.equal(calls, 1);
+  }
+});
+
+function secondaryInfo() {
+  const raw = info();
+  raw.web_rid = aiJia.account;
+  raw.anchor.id_str = raw.room.owner.id_str = aiJia.owner;
+  raw.room.id_str = raw.roomId = '7724265891944237866';
+  raw.room.title = '哀家 游戏直播';
+  raw.room.stream_url.flv_pull_url = { HD1: cdn + 'second_hd.flv' };
+  return raw;
+}
+
+test('哀家用直播页房间标识与主播 ID 双重校验，不接受同名、串号或推荐画面', async () => {
+  const payload = secondaryInfo();
+  const verified = await readDouyinRoom(aiJia, async url => {
+    assert.equal(url, 'https://live.douyin.com/979301547823');
+    return new Response(page(payload), { headers: { 'Content-Type': 'text/html' } });
+  });
+  assert.equal(verified.state, 'live');
+  assert.equal(verified.session, payload.roomId);
+  assert.equal(verified.variants[0].url, cdn + 'second_hd.flv');
+  assert.equal(parseDouyinRoom(page(payload), aiJiang).state, 'unavailable');
+  assert.equal(parseDouyinRoom(page(), aiJia).state, 'unavailable');
+  for (const change of [
+    raw => (raw.anchor.id_str = aiJiang.owner),
+    raw => (raw.room.owner.id_str = '1'),
+    raw => (raw.web_rid = '69250742643'),
+    raw => (raw.room.paid_live_data.paid_type = 1),
+  ]) {
+    const raw = secondaryInfo();
+    change(raw);
+    assert.equal(parseDouyinRoom(page(raw), aiJia).state, 'unavailable');
+  }
+});
+
+test('主号下播或失联时哀家补入原位，主号和 B 站恢复不抢播，原路结束后重新选源', async () => {
+  for (const state of ['offline', 'unavailable']) {
+    let now = 12000,
+      main = { state },
+      other = parseDouyinRoom(page(secondaryInfo()), aiJia);
+    let status = [];
+    const pool = new RelayPool({ resolve: async () => bili() });
+    pool.status = () => status;
+    const calls = [];
+    const bridge = installAlternate(pool, {
+      now: () => now,
+      lookup: async source => {
+        calls.push(source.account);
+        return source === aiJia ? other : main;
+      },
+    });
+    const initial = roster();
+    const [joined, preview] = await Promise.all([
+      bridge.roster(initial),
+      bridge.decorate(camera(initial), true),
+    ]);
+    assert.deepEqual(preview, camera(joined));
+    assert.equal(preview.uid, aiJiang.uid);
+    assert.equal(preview.uname, camera(initial).uname);
+    assert.deepEqual(preview.alternate, { account: aiJia.account, label: '哀家', state: 'live' });
+    assert.equal(preview.platform, 'douyin');
+    assert.equal(preview.liveStatus, 1);
+    assert.equal(joined.allMembers.filter(m => m.roomId === id).length, 1);
+    assert.equal(
+      joined.allMembers.filter(m => m.team === 'BZB' && m.role === '师父' && m.liveStatus === 1).length,
+      5,
+    );
+    assert.doesNotMatch(
+      JSON.stringify(joined),
+      /3050522672381627|7724265891944237866|douyincdn|4253376104366720/,
+    );
+    assert.deepEqual((await pool.info(id, 400)).flvUrls, [cdn + 'second_hd.flv']);
+    assert.deepEqual(calls, [aiJiang.account, aiJia.account]);
+    status = [{ roomId: id, subscribers: 2, bytes: 50000, idleMs: 35, platform: 'douyin' }];
+    now += 32000;
+    main = active();
+    assert.equal(camera(await bridge.roster(roster(true))).alternate.account, aiJia.account);
+    assert.deepEqual((await pool.info(id, 250)).flvUrls, [cdn + 'second_hd.flv']);
+    assert.deepEqual(calls, [aiJiang.account, aiJia.account, aiJia.account]);
+    other = { state: 'offline' };
+    now += 32000;
+    assert.equal(camera(await bridge.roster(initial)).alternate.account, aiJia.account);
+    await assert.rejects(pool.info(id, 80), /更新抖音画面/);
+    status = [];
+    assert.equal(camera(await bridge.roster(initial)).alternate.account, aiJiang.account);
+    assert.deepEqual((await pool.info(id, 400)).flvUrls, [urls.HD1]);
+    assert.equal(
+      (await bridge.roster(roster(true))).allMembers.find(m => m.roomId === id).platform,
+      undefined,
+    );
+  }
+});
+
+test('抖音主号挂起时小号可独立接入，并发查房只读每个账号一次，迟到的主号不能改掉健康画面', async () => {
+  const primary = Promise.withResolvers();
+  const calls = [];
+  const pool = new RelayPool({ resolve: async () => bili() });
+  const bridge = installAlternate(pool, {
+    maxWait: 100,
+    lookup: source => {
+      calls.push(source.account);
+      return source === aiJia ? parseDouyinRoom(page(secondaryInfo()), aiJia) : primary.promise;
+    },
+  });
+  const request = () => bridge.decorate(camera(roster()));
+  const [a, b] = await Promise.all([request(), request()]);
+  assert.equal(a.alternate.account, aiJia.account);
+  assert.deepEqual(a, b);
+  assert.deepEqual(calls, [aiJiang.account, aiJia.account]);
+  pool.status = () => [{ roomId: id, subscribers: 2, bytes: 90000, idleMs: 10, platform: 'douyin' }];
+  primary.resolve(active());
+  assert.equal((await request()).alternate.account, aiJia.account);
+  assert.deepEqual((await pool.info(id, 400)).flvUrls, [cdn + 'second_hd.flv']);
+  assert.deepEqual(calls, [aiJiang.account, aiJia.account]);
+});
+
+test('同号刷新保留原场次和画质，禁止直播地址过期时直接拼接另一个账号或新场次', async () => {
+  for (const changed of ['account', 'session', 'url']) {
+    const pool = new RelayPool({ resolve: async () => bili() });
+    const calls = [],
+      opened = [];
+    let time = 0;
+    const newer = cdn + 'updated_hd.flv';
+    const raw = secondaryInfo();
+    installAlternate(pool, {
+      now: () => time,
+      lookup: async source => {
+        calls.push(source.account);
+        if (source === aiJiang) return time ? active() : { state: 'offline' };
+        if (time && changed === 'account') return { state: 'offline' };
+        if (time && changed === 'session') raw.roomId = raw.room.id_str = '7724265891944237867';
+        if (time) raw.room.stream_url.flv_pull_url.HD1 = newer;
+        return parseDouyinRoom(page(raw), aiJia);
+      },
+      open: async url => {
+        opened.push(url);
+        if (url === newer) return new Response('FLV');
+        throw Error('地址过期');
+      },
+    });
+    const stream = await pool.info(id, 400);
+    time = 6500;
+    const next = stream.openFlv(stream.flvUrls[0], new AbortController().signal);
+    if (changed === 'url') assert.equal(await (await next).text(), 'FLV');
+    else await assert.rejects(next, /地址过期/);
+    assert.deepEqual(calls, [aiJiang.account, aiJia.account, aiJia.account]);
+    assert.deepEqual(opened, [cdn + 'second_hd.flv', ...(changed === 'url' ? [newer] : [])]);
+  }
+});
+
+test('B 站或抖音主号已播时免查小号，只有两个抖音号均明确下播才显示未开播', async () => {
+  for (const [bLive, main, backup, expected] of [
+    [true, 'live', 'live', undefined],
+    [false, 'live', 'live', 'live'],
+    [false, 'offline', 'offline', 'offline'],
+    [false, 'unavailable', 'offline', 'unavailable'],
+    [false, 'offline', 'unavailable', 'unavailable'],
+  ]) {
+    const calls = [];
+    const pool = new RelayPool({ resolve: async () => bili(Number(bLive)) });
+    const bridge = installAlternate(pool, {
+      lookup: async source => {
+        calls.push(source.account);
+        const state = source === aiJiang ? main : backup;
+        return state === 'live' ? active() : { state };
+      },
+    });
+    const result = await bridge.decorate(camera(roster(bLive)));
+    assert.equal(result.alternate?.state, expected);
+    if (expected === 'live') assert.equal(result.alternate.account, aiJiang.account);
+    assert.deepEqual(
+      calls,
+      bLive ? [] : main === 'live' ? [aiJiang.account] : [aiJiang.account, aiJia.account],
+    );
   }
 });

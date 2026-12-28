@@ -1,5 +1,44 @@
 import { aiJiang, readDouyinRoom, douyinStream, openDouyinFlv } from '../media/douyin.mjs';
 
+// Cache the two public pages independently. In particular, a late main
+// response must not replace a usable backup in an ongoing broadcast.
+function pages({ lookup, now }) {
+  const cache = new Map();
+  return (source, force = false) => {
+    const entry = cache.get(source) || {};
+    if (entry.pending) return entry.pending;
+    const ttl = force ? 5000 : entry.room?.state === 'unavailable' ? 12_000 : 30_000;
+    if (entry.room && now() - entry.at < ttl) return Promise.resolve(entry.room);
+    entry.pending = Promise.resolve()
+      .then(() => lookup(source))
+      .catch(() => ({ state: 'unavailable' }))
+      .then(room => {
+        entry.at = now();
+        entry.room = { ...room, source };
+        return entry.room;
+      })
+      .finally(() => {
+        entry.pending = null;
+      });
+    cache.set(source, entry);
+    return entry.pending;
+  };
+}
+
+async function bounded(request, ms, fallback) {
+  let timer;
+  try {
+    return await Promise.race([
+      request,
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // The room ID is also the player's identity for vision, camera cuts, coach
 // assignment and timing. Switch the transport, never the player.
 export function installAlternate(
@@ -14,65 +53,61 @@ export function installAlternate(
 ) {
   const id = identity.roomId;
   const primary = pool.resolve.bind(pool);
-  let cached,
-    pending,
-    previous,
-    route = 'bilibili',
+  const page = pages({ lookup, now });
+  const unknown = { state: 'unavailable', source: identity };
+  let previous,
     selectedAt = 0;
   function playing() {
     return pool.status().find(s => s.roomId === id && s.subscribers && s.bytes > 0 && s.idleMs < 7500)
       ?.platform;
   }
-  function choose(platform) {
+  function choose(room) {
+    const next = room?.state === 'live' ? room : null;
     selectedAt = now();
-    if (platform === route) return;
-    route = platform;
-    // Only invalidate descriptions. The existing relay and its player
-    // subscriptions finish normally, even if the other site goes live.
-    pool.invalidateRoomInfo(id);
+    const changed = previous?.source !== next?.source || previous?.session !== next?.session;
+    previous = next;
+    // Invalidate only this player's descriptions, never an existing relay.
+    if (changed) pool.invalidateRoomInfo(id);
   }
-  function page(force = false) {
-    const age = cached && now() - cached.at;
-    if (cached && age < (force ? 5000 : cached.room.state === 'unavailable' ? 12_000 : 30_000))
-      return Promise.resolve(cached.room);
-    if (!pending)
-      pending = Promise.resolve()
-        .then(() => lookup(identity))
-        .catch(() => ({ state: 'unavailable' }))
-        .then(room => {
-          cached = { at: now(), room };
-          if (room.state === 'live') {
-            const { state, areaId, areaName, title } = room;
-            previous = { state, areaId, areaName, title };
-          }
-          return room;
-        })
-        .finally(() => {
-          pending = null;
-        });
-    return pending;
-  }
-  async function boundedPage(force) {
-    // A slow secondary site must not tie up the other four teams. Keep
-    // the in-flight lookup for the next refresh instead of duplicating it.
-    let timer;
-    try {
-      return await Promise.race([
-        page(force),
-        new Promise(resolve => {
-          timer = setTimeout(() => resolve({ state: 'unavailable' }), maxWait);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
+  async function select(force = false) {
+    // A healthy relay owns both the account and the session across quality
+    // changes. A replacement must wait for a new relay and a fresh clock.
+    const locked = playing() === 'douyin' && previous;
+    const source = locked?.source || identity;
+    const first = page(source, force);
+    if (locked || !identity.backup) {
+      const room = await first;
+      return locked && room.session !== locked.session ? unknown : room;
     }
+
+    // Normally a single lookup suffices. Give the second account a chance
+    // even when the first page hangs. Both share one roster time budget.
+    const main = await bounded(first, maxWait / 2, null);
+    if (main?.state === 'live') return main;
+    const second = page(identity.backup, force);
+    if (!main) {
+      const early = await Promise.race([first, second]);
+      if (early.state === 'live') return early;
+    }
+    const [a, b] = await Promise.all([first, second]);
+    if (a.state === 'live') return a;
+    if (b.state === 'live') return b;
+    return a.state === 'offline' && b.state === 'offline' ? a : unknown;
   }
   async function alternate(qn) {
-    const room = await page();
-    // A quality URL can rotate while the roster page is still cached.
-    // Retry at most once, before returning any bytes to the FLV parser.
-    // Keep the original session and exact rendition. A reconnect after
-    // the first GOP must still go through the normal clock reset.
+    const room = await select();
+    if (room.state !== 'live') return null;
+    if (previous && (previous.source !== room.source || previous.session !== room.session)) {
+      if (playing() === 'douyin') return null;
+      choose(room);
+    } else if (!previous) {
+      // A direct media request can precede the first roster refresh.
+      // Keep the pending pool.info promise shared across subscribers.
+      previous = room;
+      selectedAt = now();
+    }
+    // Retry only the same account, session and exact rendition before the
+    // first bytes. Never splice a new broadcast into an existing parser.
     return douyinStream(room, id, qn, async (address, signal) => {
       try {
         return await open(address, signal);
@@ -80,7 +115,7 @@ export function installAlternate(
         if (signal?.aborted || !room.session) throw error;
         const tier = room.variants.find(v => v.url === address);
         if (!tier) throw error;
-        const next = await boundedPage(true);
+        const next = await bounded(page(room.source, true), maxWait, unknown);
         if (signal?.aborted || next.state !== 'live' || next.session !== room.session) throw error;
         const fresh = next.variants.find(v => v.qn === tier.qn);
         if (!fresh || fresh.url === address) throw error;
@@ -93,19 +128,25 @@ export function installAlternate(
       return member;
     const active = playing();
     if (active === 'bilibili' || (member.liveStatus === 1 && active !== 'douyin')) {
-      choose('bilibili');
+      choose(null);
       return active === 'bilibili' ? { ...member, liveStatus: 1 } : member;
     }
-    let info = await boundedPage(force);
-    // A healthy, already playing feed is stronger evidence than one
-    // delayed status poll or a temporarily empty public page.
-    if (active === 'douyin' && previous && info.state !== 'live') info = previous;
-    const alternate = { account: identity.account, state: info.state };
-    if (info.state !== 'live') {
-      choose('bilibili');
-      return { ...member, alternate };
+    let info = await bounded(select(force), maxWait, unknown);
+    const current = playing();
+    if (current === 'bilibili') {
+      choose(null);
+      return { ...member, liveStatus: 1 };
     }
-    choose('douyin');
+    if (
+      current === 'douyin' &&
+      previous &&
+      (info.source !== previous.source || info.session !== previous.session || info.state !== 'live')
+    )
+      info = previous;
+    const { account, label } = info.source;
+    const alternate = { account, state: info.state, ...(label && { label }) };
+    choose(info);
+    if (info.state !== 'live') return { ...member, alternate };
     return {
       ...member,
       alternate,
@@ -133,7 +174,7 @@ export function installAlternate(
     if (roomId !== id) return primary(roomId, qn);
     const active = playing();
     if (active === 'bilibili') return primary(roomId, qn);
-    const prefer = active === 'douyin' || (route === 'douyin' && now() - selectedAt < 75_000);
+    const prefer = active === 'douyin' || (previous && now() - selectedAt < 75_000);
     if (prefer) {
       const stream = await alternate(qn);
       if (stream) return stream;

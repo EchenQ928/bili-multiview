@@ -9,6 +9,13 @@ const levels = [
   ['SD1', 'ld', 80, '标清'],
 ];
 
+// The live page uses the public web_rid, which can differ from the profile handle.
+export const aiJia = Object.freeze({
+  account: '979301547823',
+  owner: '3050522672381627',
+  label: '哀家',
+});
+
 export const aiJiang = Object.freeze({
   roomId: 31828000,
   uid: 3546578843339234,
@@ -16,6 +23,7 @@ export const aiJiang = Object.freeze({
   role: '师父',
   account: 'aijiang825',
   owner: '4253376104366720',
+  backup: aiJia,
 });
 
 async function readPage(response) {

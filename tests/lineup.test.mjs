@@ -20,7 +20,17 @@ import {
   scheduleSelection,
   standbyCamera,
 } from '../src/services/match.js';
-import { TimedFeed } from '../src/services/TimedFeed.js';
+import { TimedFeed, chatRoomIds } from '../src/services/TimedFeed.js';
+
+test('抖音机位不订阅同名 B 站弹幕，换源过程中以实际播放来源为准', () => {
+  const players = [{ roomId: 1 }, { roomId: 2, platform: 'douyin' }, { roomId: 3 }];
+  assert.deepEqual(chatRoomIds(players, {}), [1, 3]);
+  assert.deepEqual(
+    chatRoomIds(players, { 1: { platform: 'douyin' }, 2: { platform: 'bilibili' } }),
+    [2, 3],
+  );
+  assert.deepEqual(chatRoomIds(players, { 2: { platform: 'bilibili' } }), [1, 2, 3]);
+});
 
 const fixtureRow = f => ({
   id: f.id,

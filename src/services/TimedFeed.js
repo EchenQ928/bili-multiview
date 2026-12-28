@@ -1,5 +1,11 @@
 import { timeForOverlay } from '../media/clock.js';
 
+// A Douyin picture keeps the player's Bilibili ID for cuts and statistics.
+// Use the actual transport for chat, including during a roster refresh.
+export function chatRoomIds(players, stats) {
+  return players.filter(p => (stats[p.roomId]?.platform || p.platform) !== 'douyin').map(p => p.roomId);
+}
+
 // Keep pending chat for all warm cameras. Only the current room is drained.
 // A burst yields two recent lines, never a backlog of invisible messages.
 export class TimedFeed {

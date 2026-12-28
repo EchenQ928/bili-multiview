@@ -57,6 +57,13 @@ function CameraMenu({ lineup, graphics, stats, main, select, entries }) {
                   className="row"
                   aria-pressed={current}
                   disabled={!stat?.ready}
+                  title={
+                    (stat?.platform || p.platform) === 'douyin'
+                      ? p.alternate?.label
+                        ? '抖音 · ' + p.alternate.label
+                        : '抖音'
+                      : undefined
+                  }
                   onClick={() => select(p.roomId)}
                 >
                   <span>{nickname(p.uname)}</span>
@@ -220,7 +227,9 @@ export default function Watch({ lineup, match, status, exit, onVoice }) {
           role={teamRole(state.onAir?.side, person.team)}
         />
       )}
-      {main && chat && <Chat players={players} main={main} entry={entries[main]} delaySec={delaySec} />}
+      {main && chat && (
+        <Chat players={players} stats={stats} main={main} entry={entries[main]} delaySec={delaySec} />
+      )}
       <div className="exit-area">
         <button className="exit row" onClick={exit}>
           <ArrowLeft />
