@@ -1,4 +1,11 @@
-import { checkOutput, closeOutput, destination, liveLatency, unlockOutput } from './ProgramOutput.js';
+import {
+  checkOutput,
+  closeOutput,
+  destination,
+  liveLatency,
+  setOutputActive,
+  unlockOutput,
+} from './ProgramOutput.js';
 // Coach audio is decoded from the live source in PyAV. Web Audio schedules
 // those existing samples on a user-unlocked clock, independent of video tiles.
 import { Leveler } from './Leveler.js';
@@ -147,7 +154,9 @@ export class CoachTrack {
   gain(value, at = this.ctx.currentTime) {
     const volume = this.output.gain;
     volume.cancelScheduledValues(at);
-    volume.setValueAtTime(clamp(value, 0, 1), at);
+    const gain = this.expired ? 0 : clamp(value, 0, 1);
+    volume.setValueAtTime(gain, at);
+    setOutputActive(this.ctx, this.output, gain > 0);
   }
 
   close() {

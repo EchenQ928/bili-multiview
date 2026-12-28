@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { audioEngine } from '../audio/AudioEngine.js';
 import { coachBus } from '../audio/CoachBus.js';
+import { syncOutputMute } from '../audio/ProgramOutput.js';
 import { PresentationDelay } from '../audio/PresentationDelay.js';
 import { mixPlan } from '../audio/mix.js';
 import { useStored } from './useStored.js';
@@ -22,7 +23,10 @@ export function useAudioMix({ coach, main, pair, entries, delaySec, qn }) {
   const apply = useCallback(active => {
     if (!selection.current) return;
     const next = mixPlan({ ...selection.current, active });
-    if (!next.volume) coachBus.setVolume(0);
+    if (!next.volume) {
+      coachBus.setVolume(0);
+      if (!next.silent) syncOutputMute(coachBus.ctx);
+    }
     audioEngine.applyMix(next.native, next.master, next.silent);
     if (next.volume) coachBus.setVolume(next.volume);
   }, []);

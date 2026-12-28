@@ -17,11 +17,37 @@ function useMediaRoute(ctx) {
 export class ProgramOutput {
   constructor(ctx) {
     this.ctx = ctx;
+    this.active = new Set();
     this.input = ctx.createGain();
     this.input.gain.value = 1;
     this.route = 'direct';
     this.fallbacks = 0;
     this.input.connect(ctx.destination);
+  }
+
+  // A silent graph is not a mute on WebKit's MediaStream renderer. Gate
+  // the element itself when native player audio owns the speakers.
+  // Use source identity so a late end event cannot mute its successor.
+  setActive(source, audible) {
+    if (this.closed) return;
+    if (audible) {
+      this.active.add(source);
+      this.syncMute();
+    } else if (this.active.delete(source) && !this.active.size) {
+      // Coach handoffs finish in the same turn. Keep
+      // the unlocked playout clock running across a gapless swap.
+      queueMicrotask(() => this.syncMute());
+    }
+  }
+
+  syncMute() {
+    const sink = this.sink;
+    if (this.closed || !sink || this.route !== 'media') return;
+    const muted = !this.active.size;
+    if (sink.element.muted === muted) return;
+    sink.stamp = performance.now();
+    sink.clock = sink.element.currentTime;
+    sink.element.muted = muted;
   }
 
   openMedia(element, recovery = false) {
@@ -32,6 +58,7 @@ export class ProgramOutput {
       const sink = (this.sink = { element, destination, stamp: 0, clock: 0, recovery });
       const fail = () => this.direct(sink);
       element.onerror = fail;
+      element.muted = true;
       element.srcObject = destination.stream;
       element.playsInline = true;
       // The input is still on the direct route. Do not create a second
@@ -51,6 +78,7 @@ export class ProgramOutput {
           sink.clock = element.currentTime;
           element.onpause = element.onended = fail;
           track.onended = fail;
+          this.syncMute();
         })
         .catch(fail);
     } catch {
@@ -105,8 +133,10 @@ export class ProgramOutput {
     }
     const sink = this.sink;
     if (this.route === 'media' && sink) {
+      // WebKit can restore the element independently after device changes.
+      this.syncMute();
       const el = sink.element;
-      if (el.currentTime !== sink.clock || this.ctx.state !== 'running') {
+      if (!this.active.size || el.currentTime !== sink.clock || this.ctx.state !== 'running') {
         sink.stamp = now;
         sink.clock = el.currentTime;
       }
@@ -116,6 +146,7 @@ export class ProgramOutput {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.active.clear();
     this.direct(this.sink);
     this.input.disconnect();
   }
@@ -136,6 +167,13 @@ export function unlockOutput(ctx, gesture = false) {
 }
 export function destination(ctx) {
   return outputs.get(ctx)?.input || ctx.destination;
+}
+// Commit a pending release before an independent HTML player opens.
+export function syncOutputMute(ctx) {
+  outputs.get(ctx)?.syncMute();
+}
+export function setOutputActive(ctx, source, audible) {
+  outputs.get(ctx)?.setActive(source, audible);
 }
 // The live clock uses relay PTS against wall time. On WebKit the media
 // element has a playout queue *after* AudioContext's reported device lag.

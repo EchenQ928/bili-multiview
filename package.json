@@ -1,6 +1,6 @@
 {
   "name": "bili-multiview",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "private": true,
   "description": "无畏契约多视角观赛台 · 本地识图、自动切镜、教练语音与实时弹幕",
   "license": "MIT",
@@ -24,7 +24,7 @@
     "check": "npm run lint && npm test && npm run test:vision && npm run build",
     "lint": "oxlint --deny-warnings src server scripts tests",
     "format": "prettier --write src server scripts tests --ignore-unknown",
-    "test:browser": "node tests/lobby-e2e.mjs && node tests/viewer-e2e.mjs",
+    "test:browser": "node tests/lobby-e2e.mjs && node tests/audio-e2e.mjs && node tests/viewer-e2e.mjs",
     "test:recovery": "node tests/relay-generation.mjs && node tests/viewer-e2e.mjs --interrupts",
     "test:soak": "node tests/soak.mjs",
     "release": "npm run check && node scripts/release.mjs"

@@ -124,6 +124,7 @@ test('WebKit 元素真正播放后才移交，媒体时钟不前进或设备失�
   for (const trigger of ['clock', 'error', 'pause', 'track']) {
     const { ctx, el, media, direct, track, trace, live } = devices();
     const route = new ProgramOutput(ctx);
+    route.setActive({}, true);
     route.openMedia(el);
     assert.deepEqual([...live], [direct]);
     await settle();
@@ -182,6 +183,7 @@ function webKitRecovery(t, denied = false) {
   const createElement = () => {
     const el = {
       index: elements.length,
+      muted: false,
       currentTime: 0,
       paused: false,
       async play() {
@@ -264,4 +266,69 @@ test('WebKit 正常播出后设备中断仅自动重试一次，静音后台不�
   assert.deepEqual([...live], [direct]);
   assert.equal(elements.length, 2);
   assert.equal(Math.max(...trace), 1);
+});
+
+test('WebKit 只在教练麦实际播出时开放媒体元素，原声、预热和静音期间关闭', async t => {
+  const { ctx, elements, media, live } = webKitRecovery(t);
+  unlockOutput(ctx, true);
+  await settle();
+  const [el] = elements;
+  const a = new CoachTrack(ctx, 1, 8000);
+  const b = new CoachTrack(ctx, 2, 8000);
+  assert.equal(el.muted, true);
+  a.gain(0.75);
+  assert.equal(el.muted, false);
+  a.gain(0);
+  b.gain(0.6);
+  a.close();
+  await settle();
+  assert.equal(el.muted, false, '回收上一队的麦不打断另一队');
+  b.gain(0);
+  await settle();
+  assert.equal(el.muted, true, '听选手原声时不混入空媒体流');
+  el.muted = false;
+  checkOutput(ctx);
+  assert.equal(el.muted, true, '设备变化不能重新打开闲置的出口');
+  b.gain(0.6);
+  assert.equal(el.muted, false);
+  b.close();
+  b.gain(1);
+  await settle();
+  assert.equal(el.muted, true, '已关闭的教练不能重新取得出口');
+  assert.equal(el.paused, false);
+  assert.equal(elements.length, 1);
+  assert.deepEqual([...live], [media]);
+});
+
+test('WebKit 延迟许可、长时间闲置与设备恢复均按最新的播出状态开声', async t => {
+  const { ctx, elements } = webKitRecovery(t);
+  const output = new ProgramOutput(ctx);
+  t.after(() => output.close());
+  const source = {};
+  const gate = Promise.withResolvers();
+  const el = document.createElement('audio');
+  el.play = () => gate.promise;
+  output.openMedia(el);
+  assert.equal(el.muted, true);
+  output.setActive(source, true);
+  assert.equal(el.muted, true, '直接输出仍在使用');
+  output.setActive(source, false);
+  gate.resolve();
+  await settle();
+  assert.equal(el.muted, true);
+  const now = performance.now();
+  output.check(now + 4000);
+  assert.equal(output.route, 'media', '静音时的时钟停顿不触发重连');
+  output.setActive(source, true);
+  assert.equal(el.muted, false);
+  el.onpause();
+  assert.equal(el.muted, true);
+  output.check(now + 5000);
+  await settle();
+  assert.equal(elements.length, 2);
+  assert.equal(elements[1].muted, false);
+  output.setActive(source, false);
+  output.close();
+  await settle();
+  assert.equal(elements[1].muted, true);
 });
